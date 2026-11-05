@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "htlinks"
+version = "0.1.0"
+description = "A URL shortener that is nothing but an .htaccess file: desktop app and CLI, published over FTP/FTPS."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["PySide6-Essentials>=6.6"]
+keywords = ["url-shortener", "htaccess", "apache", "ftp", "short-links"]
+classifiers = [
+    "Environment :: Console",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Internet :: WWW/HTTP :: Site Management",
+]
+
+[project.optional-dependencies]
+keyring = ["keyring>=24"]
+
+[project.scripts]
+htlinks = "htlinks.cli:main"
+
+[project.gui-scripts]
+htlinks-gui = "htlinks.gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+htlinks = ["icon.svg"]

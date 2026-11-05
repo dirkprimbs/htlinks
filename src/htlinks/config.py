@@ -1,0 +1,193 @@
+"""Settings: where they live, what they hold, how the FTP password is kept.
+
+The config file is plain JSON in the platform's per-user config directory.
+Nothing in it is required to live anywhere particular: point HTLINKS_CONFIG at
+another file to run several independent setups side by side.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+from urllib.parse import urlsplit
+
+APP = "htlinks"
+PASSWORD_ENV = "HTLINKS_FTP_PASSWORD"
+
+
+def config_dir() -> Path:
+    env = os.environ.get("HTLINKS_CONFIG_DIR")
+    if env:
+        return Path(env).expanduser()
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / APP
+
+
+def config_path() -> Path:
+    env = os.environ.get("HTLINKS_CONFIG")
+    return Path(env).expanduser() if env else config_dir() / "config.json"
+
+
+@dataclass
+class FTPSettings:
+    host: str = ""
+    port: int = 21
+    user: str = ""
+    # Only used when password_store == "file". With "keyring" the password
+    # sits in the OS keychain; with "env" it is read from HTLINKS_FTP_PASSWORD.
+    password: str = ""
+    password_store: str = "file"
+    # require: FTPS or nothing.  auto: FTPS if the server offers it.
+    # off: plain FTP (sends the password in clear text).
+    tls: str = "require"
+    verify_tls: bool = True
+    passive: bool = True
+    # Folder on the server that holds the site's .htaccess (the docroot).
+    remote_dir: str = "/"
+    remote_file: str = ".htaccess"
+    timeout: int = 30
+
+
+@dataclass
+class LogSettings:
+    # Local folder with Apache access logs (plain or .gz). Empty = no stats.
+    dir: str = ""
+    # Glob for the files that belong to this site. Empty = derive from the
+    # host name in base_url (dots match "." or "_").
+    pattern: str = ""
+    exclude_bots: bool = True
+
+
+@dataclass
+class Config:
+    base_url: str = ""
+    work_dir: str = ""
+    local_file: str = ".htaccess"
+    default_code: int = 302
+    keep_backups: int = 30
+    # Show the changes and ask before every upload. Off = publish right away.
+    review_before_publish: bool = True
+    # Desktop app colours: "system", "light" or "dark".
+    appearance: str = "system"
+    ftp: FTPSettings = field(default_factory=FTPSettings)
+    logs: LogSettings = field(default_factory=LogSettings)
+
+    # -- derived -----------------------------------------------------------
+    @property
+    def host(self) -> str:
+        return urlsplit(self.base_url).hostname or ""
+
+    @property
+    def work_path(self) -> Path:
+        return Path(self.work_dir).expanduser()
+
+    @property
+    def log_pattern(self) -> str:
+        if self.logs.pattern:
+            return self.logs.pattern
+        return default_log_pattern(self.host)
+
+    def short_url(self, slug: str) -> str:
+        base = self.base_url if self.base_url.endswith("/") else self.base_url + "/"
+        return base + slug
+
+    def is_complete(self) -> bool:
+        return bool(self.base_url and self.work_dir and self.ftp.host and self.ftp.user)
+
+    # -- persistence -------------------------------------------------------
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Config":
+        def build(kind, raw):
+            names = {f.name for f in fields(kind)}
+            return kind(**{k: v for k, v in (raw or {}).items() if k in names})
+
+        top = {k: v for k, v in data.items() if k not in ("ftp", "logs")}
+        cfg = build(cls, top)
+        cfg.ftp = build(FTPSettings, data.get("ftp"))
+        cfg.logs = build(LogSettings, data.get("logs"))
+        return cfg
+
+
+def default_log_pattern(host: str) -> str:
+    if not host:
+        return "*"
+    # Hosting providers name per-site logs after the domain, often with the
+    # dots turned into underscores (access_log_example_com_2026-01-01.gz).
+    return "*" + host.replace(".", "[._]") + "*"
+
+
+def load(path: Path | None = None) -> Config | None:
+    path = path or config_path()
+    if not path.exists():
+        return None
+    with path.open(encoding="utf-8") as fh:
+        return Config.from_dict(json.load(fh))
+
+
+def save(cfg: Config, path: Path | None = None) -> Path:
+    """Write the config readable by the owner only (it may hold a password)."""
+    path = path or config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = cfg.to_dict()
+    if cfg.ftp.password_store != "file":
+        data["ftp"]["password"] = ""
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+# -- password handling ------------------------------------------------------
+
+def keyring_available() -> bool:
+    try:
+        import keyring  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _keyring_account(ftp: FTPSettings) -> str:
+    return f"{ftp.user}@{ftp.host}"
+
+
+def get_password(cfg: Config) -> str:
+    env = os.environ.get(PASSWORD_ENV)
+    if env:
+        return env
+    if cfg.ftp.password_store == "keyring":
+        import keyring
+
+        return keyring.get_password(APP, _keyring_account(cfg.ftp)) or ""
+    return cfg.ftp.password
+
+
+def set_password(cfg: Config, password: str) -> None:
+    """Remember the password according to cfg.ftp.password_store."""
+    if cfg.ftp.password_store == "keyring":
+        import keyring
+
+        keyring.set_password(APP, _keyring_account(cfg.ftp), password)
+        cfg.ftp.password = ""
+    elif cfg.ftp.password_store == "file":
+        cfg.ftp.password = password
+    else:
+        cfg.ftp.password = ""
