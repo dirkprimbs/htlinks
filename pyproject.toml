@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "htlinks"
-version = "0.1.0"
+version = "0.2.0"
 description = "A URL shortener that is nothing but an .htaccess file: desktop app and CLI, published over FTP/FTPS."
 readme = "README.md"
 license = "MIT"

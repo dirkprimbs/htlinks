@@ -9,6 +9,10 @@ The working folder holds:
 The fingerprint is what makes uploads safe: before pushing, htlinks fetches
 the server copy and refuses to overwrite it if it changed since the last sync
 (someone edited it in a hosting panel, say), unless forced.
+
+If the start page is switched on (see page.py), index.html is published along
+with the .htaccess. It is generated, so there is no working copy of it; the
+state file remembers the fingerprint of the version last published.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import Callable
 
 from . import config as config_mod
 from . import ftp as ftp_mod
+from . import page as page_mod
 from .config import Config
 from .htaccess import Document, Link, skeleton
 
@@ -35,6 +40,10 @@ class SyncConflict(Exception):
     def __init__(self, message: str, diff: str = ""):
         super().__init__(message)
         self.diff = diff
+
+
+class PageConflict(SyncConflict):
+    """The server has an index.html that htlinks did not write."""
 
 
 def fingerprint(data: bytes | None) -> str:
@@ -54,10 +63,16 @@ class Workspace:
         cfg: Config,
         download: Callable[[], bytes | None] | None = None,
         upload: Callable[[bytes], None] | None = None,
+        download_page: Callable[[], bytes | None] | None = None,
+        upload_page: Callable[[bytes], None] | None = None,
     ):
         self.cfg = cfg
         self._download = download or (lambda: ftp_mod.download(cfg.ftp, config_mod.get_password(cfg)))
         self._upload = upload or (lambda data: ftp_mod.upload(cfg.ftp, config_mod.get_password(cfg), data))
+        self._download_page = download_page or (
+            lambda: ftp_mod.download(cfg.ftp, config_mod.get_password(cfg), cfg.page.file))
+        self._upload_page = upload_page or (
+            lambda data: ftp_mod.upload(cfg.ftp, config_mod.get_password(cfg), data, cfg.page.file))
 
     # -- paths ---------------------------------------------------------------
     @property
@@ -102,26 +117,41 @@ class Workspace:
         except (OSError, ValueError):
             return {}
 
-    def _set_synced(self, data: bytes) -> None:
-        state = {"synced": fingerprint(data), "at": datetime.now().isoformat(timespec="seconds")}
+    def _update_state(self, **values) -> None:
+        state = {**self._state(), **values, "at": datetime.now().isoformat(timespec="seconds")}
         (self.root / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+    def _set_synced(self, data: bytes) -> None:
+        self._update_state(synced=fingerprint(data))
 
     def last_sync(self) -> str:
         return self._state().get("at", "")
 
     def has_local_changes(self) -> bool:
+        """True if the .htaccess or the start page differs from what was last published."""
         if not self.exists():
             return False
+        return self.htaccess_changed() or self.page_changed()
+
+    def htaccess_changed(self) -> bool:
         return fingerprint(self.read_bytes()) != self._state().get("synced")
 
-    def _backup(self, data: bytes, label: str) -> Path:
+    def page_changed(self) -> bool:
+        try:
+            page = self.page_bytes()
+        except ValueError:  # a broken block; push reports it
+            return False
+        return page is not None and fingerprint(page) != self._state().get("page")
+
+    def _backup(self, data: bytes, label: str, name: str | None = None) -> Path:
         self.backups.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        path = self.backups / f"{stamp}-{label}{self.cfg.local_file}"
+        name = self.cfg.local_file if name is None else "-" + name
+        path = self.backups / f"{stamp}-{label}{name}"
         n = 1
         while path.exists():
             n += 1
-            path = self.backups / f"{stamp}-{label}-{n}{self.cfg.local_file}"
+            path = self.backups / f"{stamp}-{label}-{n}{name}"
         path.write_bytes(data)
         self._prune()
         return path
@@ -182,32 +212,78 @@ class Workspace:
     def preview_push(self) -> tuple[bytes | None, bytes]:
         return self._download(), self.read_bytes()
 
-    def push(self, force: bool = False, remote: "bytes | None | object" = _FETCH) -> bool:
-        """Upload the local copy. False if the server already had exactly this.
+    # -- start page ----------------------------------------------------------
+    def page_bytes(self) -> bytes | None:
+        """The start page for the current links and settings; None if it is switched off."""
+        if not self.cfg.page.enabled or not self.exists():
+            return None
+        return page_mod.render(self.cfg, self.load().links).encode("utf-8")
 
-        Pass remote= the server copy you just showed the user (from
-        preview_push) to avoid downloading it twice.
+    def preview_page(self) -> tuple[bytes | None, bytes | None]:
+        """(page on the server, page to publish); (None, None) if it is switched off."""
+        local = self.page_bytes()
+        if local is None:
+            return None, None
+        return self._download_page(), local
+
+    def push(
+        self,
+        force: bool = False,
+        remote: "bytes | None | object" = _FETCH,
+        page_remote: "bytes | None | object" = _FETCH,
+        replace_page: bool = False,
+    ) -> bool:
+        """Upload the local copy, and the start page if it is switched on.
+
+        False if the server already had exactly this. Pass remote= and
+        page_remote= the server copies you just showed the user (from
+        preview_push and preview_page) to avoid downloading them twice.
+
+        Nothing is uploaded unless everything may be: a .htaccess that changed
+        on the server (SyncConflict, overridden by force) or an index.html
+        htlinks did not write (PageConflict, overridden by replace_page) stops
+        the whole publish.
         """
         local = self.read_bytes()
         Document.parse(local.decode("utf-8"))  # refuse to upload a broken block
         if remote is _FETCH:
             remote = self._download()
-        if remote == local:
-            self._set_synced(local)
-            return False
-        synced = self._state().get("synced")
-        if remote is not None and fingerprint(remote) != synced and not force:
+        send = remote != local
+        if send and remote is not None and fingerprint(remote) != self._state().get("synced") and not force:
             raise SyncConflict(
                 "The file on the server changed since your last sync. "
                 "Pull it and redo your edits, or force the upload to overwrite it "
                 "(the server copy is kept in backups/).",
                 diff_text(remote, local, "server", "local"),
             )
-        if remote is not None:
-            self._backup(remote, "server")
-        self._upload(local)
+
+        page = self.page_bytes()
+        send_page = False
+        if page is not None:
+            if page_remote is _FETCH:
+                page_remote = self._download_page()
+            send_page = page_remote != page
+            if send_page and page_remote is not None and not page_mod.is_ours(page_remote) and not replace_page:
+                name = self.cfg.page.file
+                raise PageConflict(
+                    f"The server already has a {name} that was not made by htlinks. "
+                    "Replace it explicitly, or switch the start page off "
+                    "(the server copy is kept in backups/).",
+                    diff_text(page_remote, page, f"{name} on the server", f"{name} from htlinks"),
+                )
+
+        if send:
+            if remote is not None:
+                self._backup(remote, "server")
+            self._upload(local)
         self._set_synced(local)
-        return True
+        if page is not None:
+            if send_page:
+                if page_remote is not None:
+                    self._backup(page_remote, "server", self.cfg.page.file)
+                self._upload_page(page)
+            self._update_state(page=fingerprint(page))
+        return send or send_page
 
 
 def diff_text(a: bytes | None, b: bytes, a_name: str, b_name: str) -> str:

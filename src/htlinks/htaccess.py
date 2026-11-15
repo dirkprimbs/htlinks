@@ -6,6 +6,10 @@ htlinks owns exactly one region of the file, between two marker comments:
     RewriteRule ^slug/?$ https://target [R=302,NE,QSD,NC,L]
     # END htlinks
 
+Inside the block, a comment line above a rule belongs to that rule: "# text"
+is a private note, "#+ text" lists the link on the start page with that text
+as its public comment (see page.py).
+
 Everything outside that region is kept byte for byte, so hand-written rules,
 headers and comments survive every edit. Redirect rules that already exist
 outside the region can be adopted into it (see Document.adoptable()).
@@ -21,6 +25,7 @@ from urllib.parse import quote, urlsplit
 BEGIN = "# BEGIN htlinks"
 END = "# END htlinks"
 BEGIN_LINE = BEGIN + " -- managed by htlinks; edits inside this block are overwritten"
+LISTED = "#+"  # comment prefix: this link is shown on the start page
 
 CODES = (301, 302, 303, 307, 308)
 CODE_HELP = {
@@ -60,6 +65,9 @@ class Link:
     code: int = 302
     forward_query: bool = False
     note: str = ""
+    # Shown on the start page (index.html), with comment as its public text.
+    listed: bool = False
+    comment: str = ""
 
     @property
     def key(self) -> str:
@@ -112,7 +120,9 @@ def validate(link: Link) -> Link:
     if code not in CODES:
         raise LinkError(f"Redirect code must be one of {', '.join(map(str, CODES))}.")
     note = " ".join(link.note.split())
-    return Link(slug, target, code, bool(link.forward_query), note)
+    listed = bool(link.listed)
+    comment = " ".join(link.comment.split()) if listed else ""
+    return Link(slug, target, code, bool(link.forward_query), note, listed, comment)
 
 
 def random_slug(taken: set[str], length: int = 5) -> str:
@@ -175,10 +185,13 @@ class Document:
         if end is None:
             raise LinkError(f"Found '{BEGIN}' but no matching '{END}' line.")
         doc = cls(before=lines[:start], after=lines[end + 1:], has_block=True, newline=newline)
-        note = ""
+        note, listed, comment = "", False, ""
         for raw in lines[start + 1:end]:
             line = raw.strip()
             if not line:
+                continue
+            if line.startswith(LISTED):
+                listed, comment = True, line[len(LISTED):].strip()
                 continue
             if line.startswith("#"):
                 note = line.lstrip("#").strip()
@@ -186,8 +199,8 @@ class Document:
             link = parse_rule(line)
             if link is None:
                 raise LinkError(f"Unrecognised line inside the htlinks block: {line}")
-            link.note = note
-            note = ""
+            link.note, link.listed, link.comment = note, listed, comment
+            note, listed, comment = "", False, ""
             doc.links.append(link)
         return doc
 
@@ -199,6 +212,8 @@ class Document:
             for link in self.links:
                 if link.note:
                     out.append(f"# {link.note}")
+                if link.listed:
+                    out.append(f"{LISTED} {link.comment}".rstrip())
                 out.append(link.rule(pad))
             out.append(END)
         out.extend(self.after)

@@ -22,6 +22,8 @@ https://example.com/talk  →  https://slides.example.org/2026/very/long/path
 - **Safe uploads**: shows the diff first, refuses to overwrite a server copy that
   changed behind your back, keeps backups of every replaced version.
 - **Click statistics** from your Apache access logs, if you keep a copy of them locally.
+- **Optional start page**: a small `index.html` for the bare domain that points to your
+  website, offers a contact link and lists the short links you pick.
 - **Light and dark**, following your desktop, with proper HiDPI and Wayland support (Qt 6).
 
 ## Install
@@ -60,6 +62,7 @@ Run `htlinks-gui` (or `htlinks gui`). A short guided setup asks for:
    server that holds the site's `.htaccess` (the document root as the FTP account
    sees it). *Test connection* tells you whether the file is there.
 3. **Statistics** (optional): a local folder with the site's Apache access logs.
+4. **Start page** (optional): see [Start page](#start-page).
 
 Then htlinks connects to the server:
 
@@ -99,6 +102,8 @@ htlinks edit talk --url https://slides.example.org/2026/talk-v2
 htlinks rm promo
 htlinks push            # shows the diff, asks (unless review is off), uploads
 htlinks add x https://example.org --push                 # add and publish in one go
+htlinks edit talk --comment "Slides of my 2026 talk"     # list it on the start page
+htlinks edit talk --no-list                              # and take it off again
 ```
 
 Other commands:
@@ -109,6 +114,7 @@ Other commands:
 | `htlinks diff` | Compare your working copy with the server |
 | `htlinks status` | Settings in use, number of links, sync state |
 | `htlinks adopt` | Take over redirect rules written outside the htlinks section |
+| `htlinks page [--open] [-o FILE]` | Show the start page settings and listed links, or build the page locally for a preview |
 | `htlinks stats [SLUG] [--days N] [--bots] [--json]` | Click statistics |
 | `htlinks check [SLUG ...]` | Request each short URL and confirm it redirects to the right place |
 | `htlinks config [path]` | Show the settings (password masked) or where they are stored |
@@ -124,9 +130,13 @@ htlinks owns one clearly marked section of the file and nothing else:
 # BEGIN htlinks -- managed by htlinks; edits inside this block are overwritten
 # spring flyer
 RewriteRule ^promo/?$ https://shop.example.org [R=307,NE,QSA,NC,L]
+#+ Slides of my 2026 talk
 RewriteRule ^talk/?$  https://slides.example.org/2026/talk [R=302,NE,QSD,NC,L]
 # END htlinks
 ```
+
+A `#` line above a rule is that link's private note. A `#+` line lists the link
+on the [start page](#start-page), with the text as its public comment.
 
 Everything outside the markers (headers, other rules, comments) is preserved
 byte for byte. When htlinks creates the section, it goes directly after the
@@ -148,12 +158,44 @@ Short names may use letters, digits and `. _ ~ -`, and `/` for nested names like
 and `%` and `$` are escaped, because mod_rewrite would otherwise treat `%20` or
 `$1` as back-references.
 
+## Start page
+
+A domain that only serves short links answers its bare address with
+"403 Forbidden". Switch on the start page (Settings → Start page, or
+`htlinks setup`) and htlinks publishes a small `index.html` there instead:
+
+- the heading (your domain, unless you set another) and an optional introduction,
+- a link to your website and a contact link (an email address or a URL),
+- a link to the htlinks source code, which you can turn off,
+- the short links you chose to list, each with a public comment.
+
+Links are private until you list them: in the app, tick *Show this link on the
+start page* in the link editor (or right-click a link), on the command line use
+`--list` or `--comment "..."` with `add` and `edit`. Listed links show a dot in
+the app and `yes` under *listed* in `htlinks list`. A link's note stays private;
+only its comment is published.
+
+The page is a single file without scripts, fonts or images from elsewhere, light
+or dark following the visitor's system. It is built from your links and settings
+and published together with the `.htaccess`: changing a listed link or a page
+setting shows up as an unpublished change, and the publish preview shows the
+page's diff too. *Preview in browser* in Settings, or `htlinks page --open`,
+builds it locally first.
+
+htlinks only ever replaces an `index.html` it wrote itself. If the server has
+another one, publishing stops and asks (`htlinks push --replace-page`); the
+replaced file is kept in `backups/`. Switching the start page off stops the
+updates but does not delete the file on the server.
+
+If your `.htaccess` sends `X-Robots-Tag: noindex` for the whole site, as the
+starter file does, search engines leave the start page out as well.
+
 ## The working folder
 
 ```
 <working folder>/
   .htaccess              your working copy (edited by the app and the CLI)
-  .htlinks-state.json    fingerprint of the version last synced with the server
+  .htlinks-state.json    fingerprints of the versions last synced with the server
   backups/               every version replaced by a reload or publish (newest 30 kept)
 ```
 
@@ -212,6 +254,13 @@ Settings you might want to change by hand:
 | `ftp.verify_tls` | `true` | Turn off only for self-signed certificates |
 | `ftp.remote_file` | `.htaccess` | File name on the server |
 | `logs.exclude_bots` | `true` | Default for the statistics bot filter |
+| `page.enabled` | `false` | Publish the start page |
+| `page.file` | `index.html` | Its file name on the server |
+| `page.title` | *(host name)* | Heading and browser title |
+| `page.intro` | | A sentence or two under the heading |
+| `page.home_url`, `page.home_label` | | Link to your website; the label defaults to its host name |
+| `page.contact` | | Email address or URL behind the "Contact" link |
+| `page.source_link` | `true` | Footer link to the htlinks source code |
 
 ## When to use something else
 
@@ -246,7 +295,7 @@ pip install -e .
 python -m unittest discover -s tests
 ```
 
-The core (`htaccess.py`, `workspace.py`, `ftp.py`, `logstats.py`) has no
+The core (`htaccess.py`, `workspace.py`, `ftp.py`, `page.py`, `logstats.py`) has no
 third-party dependencies; `cli.py` and `gui.py` are thin layers on top.
 
 ## License

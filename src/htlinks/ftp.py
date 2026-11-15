@@ -1,4 +1,4 @@
-"""FTP / FTPS transport for the one file htlinks cares about."""
+"""FTP / FTPS transport for the files htlinks publishes: the .htaccess and the start page."""
 
 from __future__ import annotations
 
@@ -79,15 +79,15 @@ def _retrieve(ftp: ftplib.FTP, name: str) -> bytes | None:
     return buf.getvalue()
 
 
-def download(settings: FTPSettings, password: str) -> bytes | None:
-    """The remote file's bytes, or None if it does not exist."""
+def download(settings: FTPSettings, password: str, name: str | None = None) -> bytes | None:
+    """The remote file's bytes, or None if it does not exist. Default: the .htaccess."""
     with connect(settings, password) as ftp:
-        return _retrieve(ftp, settings.remote_file)
+        return _retrieve(ftp, name or settings.remote_file)
 
 
-def upload(settings: FTPSettings, password: str, data: bytes) -> None:
+def upload(settings: FTPSettings, password: str, data: bytes, name: str | None = None) -> None:
     """Upload via a temporary name and rename, so Apache never reads half a file."""
-    name = settings.remote_file
+    name = name or settings.remote_file
     tmp = name + ".htlinks-upload"
     with connect(settings, password) as ftp:
         ftp.storbinary(f"STOR {tmp}", BytesIO(data))

@@ -7,15 +7,18 @@ import getpass
 import json
 import os
 import sys
+import tempfile
+import webbrowser
 from pathlib import Path
 
 from . import __version__
 from . import config as config_mod
 from . import ftp as ftp_mod
 from . import logstats
+from . import page as page_mod
 from .config import Config
 from .htaccess import CODE_HELP, CODES, Link, LinkError, random_slug
-from .workspace import SyncConflict, Workspace, diff_text
+from .workspace import PageConflict, SyncConflict, Workspace, diff_text
 
 
 class CLIError(Exception):
@@ -56,13 +59,32 @@ def _table(rows: list[list[str]], headers: list[str]) -> str:
     return "\n".join(line.rstrip() for line in out)
 
 
+def _conflict(exc: SyncConflict) -> CLIError:
+    if isinstance(exc, PageConflict):
+        return CLIError(f"{exc}\nUse 'htlinks push --replace-page' to replace it.")
+    return CLIError(f"{exc}\nUse 'htlinks push --force' to overwrite.")
+
+
 def _push(ws: Workspace, force: bool = False) -> None:
     try:
         changed = ws.push(force=force)
     except SyncConflict as exc:
-        print(exc.diff, file=sys.stderr)
-        raise CLIError(f"{exc}\nUse --force to overwrite.") from exc
+        if not isinstance(exc, PageConflict):
+            print(exc.diff, file=sys.stderr)
+        raise _conflict(exc) from exc
     print("Published." if changed else "Server already up to date.")
+
+
+def _preview(ws: Workspace):
+    """Fetch the server copies; return them with the diff of everything a push would change."""
+    remote, local = ws.preview_push()
+    page_remote, page = ws.preview_page()
+    name = ws.cfg.page.file
+    diff = diff_text(remote, local, "server", "local")
+    if page is not None and page_remote != page:
+        diff += diff_text(page_remote, page, f"{name} on the server", f"{name} from htlinks")
+    changed = remote != local or (page is not None and page_remote != page)
+    return remote, page_remote, diff, changed
 
 
 # -- commands ------------------------------------------------------------------
@@ -72,7 +94,7 @@ def cmd_setup(args) -> int:
     cfg = config_mod.load(path) or Config()
     print("htlinks setup. Press Enter to keep the value in [brackets].\n")
 
-    print("1/3  Your short-link site")
+    print("1/4  Your short-link site")
     while True:
         cfg.base_url = _ask("  Base URL (e.g. https://example.com/)", cfg.base_url, True)
         if cfg.base_url.startswith(("http://", "https://")) and cfg.host:
@@ -80,7 +102,7 @@ def cmd_setup(args) -> int:
         print("  Please enter a full URL starting with https://")
     cfg.work_dir = _ask("  Local working folder", cfg.work_dir or str(Path.home() / "htlinks" / cfg.host), True)
 
-    print("\n2/3  FTP access to the server")
+    print("\n2/4  FTP access to the server")
     ftp = cfg.ftp
     ftp.host = _ask("  FTP host", ftp.host or cfg.host, True)
     ftp.port = int(_ask("  Port", str(ftp.port)))
@@ -119,12 +141,32 @@ def cmd_setup(args) -> int:
         print(f"  {ftp.remote_file} on the server: {'found' if info['exists'] else 'not found'}")
         break
 
-    print("\n3/3  Statistics (optional)")
+    print("\n3/4  Statistics (optional)")
     cfg.logs.dir = _ask("  Folder with Apache access logs (Enter to skip)", cfg.logs.dir)
     if cfg.logs.dir:
         cfg.logs.pattern = _ask("  File name pattern", cfg.log_pattern)
         n = len(logstats.log_files(cfg.logs.dir, cfg.log_pattern))
         print(f"  {n} matching log file(s) found.")
+
+    print("\n4/4  Start page (optional)")
+    pg = cfg.page
+    pg.enabled = _confirm(f"  Publish a start page ({pg.file}) at {cfg.base_url}?", pg.enabled)
+    if pg.enabled:
+        pg.title = _ask(f"  Heading (Enter for {cfg.host})", pg.title)
+        pg.intro = _ask("  Introduction, a sentence or two (Enter to skip)", pg.intro)
+        while True:
+            pg.home_url = _ask("  Link to your website (Enter to skip)", pg.home_url)
+            if not pg.home_url or page_mod.home_href(pg.home_url):
+                break
+            print("  Please enter a full URL starting with https://")
+            pg.home_url = ""
+        while True:
+            pg.contact = _ask("  Contact: email address or URL (Enter to skip)", pg.contact)
+            if not pg.contact or page_mod.contact_href(pg.contact):
+                break
+            print("  Please enter an email address or a full URL.")
+            pg.contact = ""
+        print("  Mark the links to show there with: htlinks edit SLUG --list --comment \"...\"")
 
     saved = config_mod.save(cfg, path)
     print(f"\nSettings saved to {saved}")
@@ -167,8 +209,9 @@ def cmd_list(args) -> int:
     if not doc.links:
         print("No links yet. Add one with: htlinks add <slug> <url>")
         return 0
-    rows = [[l.slug, l.code, "yes" if l.forward_query else "", l.target, l.note] for l in doc.links]
-    print(_table(rows, ["slug", "code", "query", "target", "note"]))
+    rows = [[l.slug, l.code, "yes" if l.forward_query else "", "yes" if l.listed else "", l.target, l.note]
+            for l in doc.links]
+    print(_table(rows, ["slug", "code", "query", "listed", "target", "note"]))
     return 0
 
 
@@ -180,12 +223,21 @@ def cmd_add(args) -> int:
         slug, url = random_slug({l.key for l in doc.links}), args.slug_or_url
     else:
         slug, url = args.slug_or_url, args.url
-    link = doc.add(Link(slug, url, args.code or cfg.default_code, args.query, args.note or ""))
+    listed = args.list or args.comment is not None
+    link = doc.add(Link(slug, url, args.code or cfg.default_code, args.query, args.note or "",
+                        listed, args.comment or ""))
     ws.save(doc)
     print(cfg.short_url(link.slug))
+    _page_hint(cfg, link)
     if args.push:
         _push(ws)
     return 0
+
+
+def _page_hint(cfg: Config, link: Link) -> None:
+    if link.listed and not cfg.page.enabled:
+        print("Note: the start page is switched off, so the link is not shown anywhere yet. "
+              "Turn it on with 'htlinks setup' or in the app's settings.", file=sys.stderr)
 
 
 def cmd_edit(args) -> int:
@@ -201,10 +253,14 @@ def cmd_edit(args) -> int:
         args.code or old.code,
         old.forward_query if args.query is None else args.query,
         old.note if args.note is None else args.note,
+        # --comment alone lists the link too; --no-list takes it off the page.
+        (old.listed or args.comment is not None) if args.list is None else args.list,
+        old.comment if args.comment is None else args.comment,
     )
-    doc.update(old.slug, new)
+    new = doc.update(old.slug, new)
     ws.save(doc)
     print(f"Updated {cfg.short_url(new.slug)}")
+    _page_hint(cfg, new)
     if args.push:
         _push(ws)
     return 0
@@ -241,28 +297,58 @@ def cmd_pull(args) -> int:
 
 def cmd_push(args) -> int:
     ws = Workspace(_load_config(args))
-    remote, local = ws.preview_push()
-    if remote == local:
+    remote, page_remote, diff, changed = _preview(ws)
+    if not changed:
+        ws.push(remote=remote, page_remote=page_remote)  # only records that both are in sync
         print("Server already up to date.")
         return 0
-    print(diff_text(remote, local, "server", "local") or "(new file)")
+    print(diff)
     if args.dry_run:
         return 0
     review = ws.cfg.review_before_publish and not args.yes
     if review and sys.stdin.isatty() and not _confirm("Upload this?", True):
         return 1
     try:
-        ws.push(force=args.force, remote=remote)
+        ws.push(force=args.force, remote=remote, page_remote=page_remote, replace_page=args.replace_page)
     except SyncConflict as exc:
-        raise CLIError(f"{exc}\nUse --force to overwrite.") from exc
+        raise _conflict(exc) from exc
     print("Published.")
     return 0
 
 
 def cmd_diff(args) -> int:
     ws = Workspace(_load_config(args))
-    remote, local = ws.preview_push()
-    print(diff_text(remote, local, "server", "local") or "No differences.")
+    print(_preview(ws)[2] or "No differences.")
+    return 0
+
+
+def cmd_page(args) -> int:
+    cfg = _load_config(args)
+    ws = Workspace(cfg)
+    links = ws.load().links
+    if args.output or args.open:
+        html = page_mod.render(cfg, links)
+        if args.output:
+            path = Path(args.output)
+        else:
+            path = Path(tempfile.mkdtemp(prefix="htlinks-")) / cfg.page.file
+        path.write_text(html, encoding="utf-8")
+        print(f"Wrote {path}")
+        if args.open:
+            webbrowser.open(path.resolve().as_uri())
+        return 0
+    pg = cfg.page
+    print(f"Start page: {'on' if pg.enabled else 'off'}"
+          + (f", published as {cfg.short_url(pg.file)}" if pg.enabled else " (turn it on with 'htlinks setup')"))
+    print(f"Heading:    {pg.title or cfg.host}")
+    print(f"Website:    {page_mod.home_href(pg.home_url) or '-'}")
+    print(f"Contact:    {page_mod.contact_href(pg.contact) or '-'}")
+    shown = page_mod.listed(links)
+    if not shown:
+        print("\nNo links are listed. List one with: htlinks edit SLUG --list --comment \"...\"")
+        return 0
+    print()
+    print(_table([[l.slug, l.comment] for l in shown], ["listed", "comment"]))
     return 0
 
 
@@ -278,6 +364,12 @@ def cmd_status(args) -> int:
     print(f"Links:     {len(ws.load().links)}")
     print(f"Last sync: {ws.last_sync() or 'never'}")
     print(f"State:     {'unpublished local changes' if ws.has_local_changes() else 'in sync'}")
+    if cfg.page.enabled:
+        n = len(page_mod.listed(ws.load().links))
+        print(f"Page:      {cfg.short_url(cfg.page.file)}, {n} link{'s' if n != 1 else ''} listed"
+              + (", not published yet" if ws.page_changed() else ""))
+    else:
+        print("Page:      off")
     print(f"Logs:      {cfg.logs.dir + ' (' + cfg.log_pattern + ')' if cfg.logs.dir else 'not configured'}")
     return 0
 
@@ -428,7 +520,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("url", nargs="?", metavar="URL")
     sp.add_argument("--code", type=int, choices=CODES, help=code_help)
     sp.add_argument("--query", action="store_true", help="pass the visitor's ?query on to the target")
-    sp.add_argument("--note", help="a comment stored with the link")
+    sp.add_argument("--note", help="a private note stored with the link")
+    sp.add_argument("--list", action="store_true", help="show the link on the start page")
+    sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
     sp.add_argument("--push", action="store_true", help="publish right away")
 
     sp = cmd("edit", cmd_edit, "change a link")
@@ -438,6 +532,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--code", type=int, choices=CODES)
     sp.add_argument("--query", action=argparse.BooleanOptionalAction, default=None)
     sp.add_argument("--note")
+    sp.add_argument("--list", action=argparse.BooleanOptionalAction, default=None,
+                    help="show the link on the start page, or take it off again")
+    sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
     sp.add_argument("--push", action="store_true")
 
     sp = cmd("rm", cmd_rm, "remove links")
@@ -446,8 +543,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = cmd("pull", cmd_pull, "reload the .htaccess from the server, replacing the working copy")
     sp.add_argument("--force", action="store_true", help="discard unpublished local changes")
-    sp = cmd("push", cmd_push, "show the changes and upload the .htaccess")
+    sp = cmd("push", cmd_push, "show the changes and upload the .htaccess (and the start page, if on)")
     sp.add_argument("--force", action="store_true", help="overwrite even if the server copy changed")
+    sp.add_argument("--replace-page", action="store_true",
+                    help="replace an index.html on the server that htlinks did not write")
     sp.add_argument("--dry-run", "-n", action="store_true", help="only show the diff")
     sp.add_argument("--yes", "-y", action="store_true",
                     help="do not ask (always the case when review_before_publish is off)")
@@ -455,6 +554,10 @@ def build_parser() -> argparse.ArgumentParser:
     cmd("status", cmd_status, "where things are and whether they are in sync")
     sp = cmd("adopt", cmd_adopt, "take over redirect rules written outside the htlinks block")
     sp.add_argument("--push", action="store_true")
+
+    sp = cmd("page", cmd_page, "the start page: its settings and listed links, or a local preview")
+    sp.add_argument("--open", action="store_true", help="build the page and open it in the browser")
+    sp.add_argument("--output", "-o", metavar="FILE", help="write the page to FILE")
 
     sp = cmd("stats", cmd_stats, "click statistics from the access logs")
     sp.add_argument("slug", nargs="?", help="details for one link")

@@ -67,6 +67,24 @@ class LogSettings:
 
 
 @dataclass
+class PageSettings:
+    # Publish a start page (index.html) next to the .htaccess.
+    enabled: bool = False
+    file: str = "index.html"
+    # Heading and browser title. Empty = the host name.
+    title: str = ""
+    # A sentence or two under the heading.
+    intro: str = ""
+    # "Home" link in the footer, e.g. your main website. Empty label = its host.
+    home_url: str = ""
+    home_label: str = ""
+    # Email address or URL behind the "Contact" link. Empty = no link.
+    contact: str = ""
+    # Footer link to the htlinks source code.
+    source_link: bool = True
+
+
+@dataclass
 class Config:
     base_url: str = ""
     work_dir: str = ""
@@ -79,6 +97,7 @@ class Config:
     appearance: str = "system"
     ftp: FTPSettings = field(default_factory=FTPSettings)
     logs: LogSettings = field(default_factory=LogSettings)
+    page: PageSettings = field(default_factory=PageSettings)
 
     # -- derived -----------------------------------------------------------
     @property
@@ -112,10 +131,11 @@ class Config:
             names = {f.name for f in fields(kind)}
             return kind(**{k: v for k, v in (raw or {}).items() if k in names})
 
-        top = {k: v for k, v in data.items() if k not in ("ftp", "logs")}
+        top = {k: v for k, v in data.items() if k not in ("ftp", "logs", "page")}
         cfg = build(cls, top)
         cfg.ftp = build(FTPSettings, data.get("ftp"))
         cfg.logs = build(LogSettings, data.get("logs"))
+        cfg.page = build(PageSettings, data.get("page"))
         return cfg
 
 

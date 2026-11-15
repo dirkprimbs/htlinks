@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import sys
+import tempfile
 import threading
 import webbrowser
 from datetime import timedelta
@@ -26,9 +28,10 @@ from . import __version__
 from . import config as config_mod
 from . import ftp as ftp_mod
 from . import logstats
+from . import page as page_mod
 from .config import Config
 from .htaccess import CODE_HELP, CODES, Link, LinkError, random_slug, validate
-from .workspace import SyncConflict, Workspace, diff_text
+from .workspace import PageConflict, SyncConflict, Workspace, diff_text
 
 # -----------------------------------------------------------------------------
 # Look and feel
@@ -415,7 +418,7 @@ class SetupDialog(QDialog):
         sl.addWidget(label("htlinks", "h2"))
         sl.addWidget(label("Welcome" if first_run else "Settings", "muted"))
         sl.addSpacing(20)
-        names = ["Your site", "Server access", "Statistics"] + (["Finish"] if first_run else [])
+        names = ["Your site", "Server access", "Statistics", "Start page"] + (["Finish"] if first_run else [])
         self.step_labels = []
         for i, name in enumerate(names):
             lab = StepLabel(f"{i + 1}   {name}" if first_run else name)
@@ -448,6 +451,7 @@ class SetupDialog(QDialog):
         self.stack.addWidget(self._page_site())
         self.stack.addWidget(self._page_server())
         self.stack.addWidget(self._page_logs())
+        self.stack.addWidget(self._page_start())
         if first_run:
             self.stack.addWidget(self._page_finish())
         self.tasks.busy_changed.connect(lambda t: self.busy.setText(f"{t} …" if t else ""))
@@ -526,8 +530,8 @@ class SetupDialog(QDialog):
         f = self.base.ftp
         page, form, _ = self._page(
             "Server access",
-            "How htlinks reaches your web space. It only ever reads and writes the one .htaccess "
-            "file in the folder you name here.")
+            "How htlinks reaches your web space. It only ever reads and writes the .htaccess file "
+            "in the folder you name here, and the start page if you switch that on.")
         self.e_host = QLineEdit(f.host, placeholderText="ftp.example.com")
         self.s_port = QLineEdit(str(f.port))
         self.s_port.setValidator(QIntValidator(1, 65535, self.s_port))
@@ -606,6 +610,61 @@ class SetupDialog(QDialog):
         self._count_logs()
         return page
 
+    def _page_start(self):
+        pg = self.base.page
+        page, form, _ = self._page(
+            "Start page",
+            "Optional. A small page for people who open the bare address of your short-link site. "
+            "It can point to your website, offer a contact link and list the short links you pick. "
+            "htlinks publishes it together with your links.")
+        self.k_page = QCheckBox(f"Publish a start page ({pg.file})", checked=pg.enabled)
+        form.addRow("", self.k_page)
+        self.e_ptitle = QLineEdit(pg.title)
+        form.addRow("Heading", self.e_ptitle)
+        self.e_pintro = QLineEdit(pg.intro, placeholderText="Optional: a sentence about this site")
+        form.addRow("Introduction", self.e_pintro)
+        self.e_phome = QLineEdit(pg.home_url, placeholderText="https://…  your website")
+        self.e_phome_label = QLineEdit(pg.home_label, placeholderText="Link text")
+        self.e_phome_label.setMaximumWidth(180)
+        hw = QWidget()
+        h = QHBoxLayout(hw)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addWidget(self.e_phome, 1)
+        h.addWidget(self.e_phome_label)
+        form.addRow("Website", hw)
+        self.e_pcontact = QLineEdit(pg.contact, placeholderText="Email address or URL")
+        form.addRow("Contact", self.e_pcontact)
+        self.k_psource = QCheckBox("Link to the htlinks source code", checked=pg.source_link)
+        form.addRow("", self.k_psource)
+        self._hint(form, "To list a link on the page, edit it and tick “Show on the start page”. "
+                         "Everything on this page is public.")
+        row = QHBoxLayout()
+        self.preview_btn = button("Preview in browser", slot=self.preview_page)
+        row.addWidget(self.preview_btn)
+        row.addStretch()
+        form.addRow("", row)
+        self.k_page.toggled.connect(self._page_toggled)
+        self._page_toggled()
+        return page
+
+    def _page_toggled(self, *_):
+        on = self.k_page.isChecked()
+        for w in (self.e_ptitle, self.e_pintro, self.e_phome, self.e_phome_label, self.e_pcontact,
+                  self.k_psource, self.preview_btn):
+            w.setEnabled(on)
+        self.e_ptitle.setPlaceholderText(self.collect().host or "Your site's address")
+
+    def preview_page(self):
+        msg = self.problem(3)
+        if msg:
+            QMessageBox.warning(self, "htlinks", msg)
+            return
+        doc = getattr(self.parent(), "doc", None)
+        html = page_mod.render(self.collect(), doc.links if doc else [])
+        path = Path(tempfile.mkdtemp(prefix="htlinks-")) / "index.html"
+        path.write_text(html, encoding="utf-8")
+        webbrowser.open(path.as_uri())
+
     def _page_finish(self):
         page, form, lay = self._page("Ready to go", "")
         self.summary = label("", wrap=True)
@@ -623,6 +682,7 @@ class SetupDialog(QDialog):
             self.e_work.setText(str(Path.home() / "htlinks" / cfg.host))
         if self._pattern_auto:
             self.e_pattern.setText(config_mod.default_log_pattern(cfg.host))
+        self.e_ptitle.setPlaceholderText(cfg.host)
 
     def _count_logs(self, *_):
         on = self.k_logs.isChecked()
@@ -664,6 +724,12 @@ class SetupDialog(QDialog):
         else:
             cfg.logs.dir = ""
         cfg.logs.exclude_bots = self.k_bots.isChecked()
+        pg = cfg.page
+        pg.enabled = self.k_page.isChecked()
+        pg.title, pg.intro = self.e_ptitle.text().strip(), self.e_pintro.text().strip()
+        pg.home_url, pg.home_label = self.e_phome.text().strip(), self.e_phome_label.text().strip()
+        pg.contact = self.e_pcontact.text().strip()
+        pg.source_link = self.k_psource.isChecked()
         return cfg
 
     def test_connection(self):
@@ -704,6 +770,11 @@ class SetupDialog(QDialog):
             return "Host and user are needed."
         if i == 2 and self.k_logs.isChecked() and not Path(self.e_logs.text().strip()).expanduser().is_dir():
             return "The log folder does not exist."
+        if i == 3 and cfg.page.enabled:
+            if cfg.page.home_url and not page_mod.home_href(cfg.page.home_url):
+                return "The website for the start page must be a full URL, starting with https://"
+            if cfg.page.contact and not page_mod.contact_href(cfg.page.contact):
+                return "The contact for the start page must be an email address or a full URL."
         return None
 
     def show_page(self, i):
@@ -726,7 +797,8 @@ class SetupDialog(QDialog):
                 f"<b>{cfg.ftp.remote_dir}</b>. If it exists, it is downloaded and kept as it is. "
                 f"If not, htlinks creates a small working one for you to publish.</p>"
                 f"<p>Working copy: {Path(cfg.work_dir).expanduser() / cfg.local_file}<br>"
-                f"Statistics: {'from ' + cfg.logs.dir if cfg.logs.dir else 'off'}</p>")
+                f"Statistics: {'from ' + cfg.logs.dir if cfg.logs.dir else 'off'}<br>"
+                f"Start page: {'on' if cfg.page.enabled else 'off'}</p>")
 
     def _check(self, pages) -> bool:
         """Validate pages in order; on the first problem, show that page and say why."""
@@ -812,6 +884,16 @@ class LinkDialog(QDialog):
         form.addRow("", self.k_query)
         self.e_note = QLineEdit(link.note, placeholderText="Optional, only for you")
         form.addRow("Note", self.e_note)
+        self.k_listed = QCheckBox("Show this link on the start page", checked=link.listed)
+        form.addRow("Start page", self.k_listed)
+        self.e_comment = QLineEdit(link.comment, placeholderText="Public: what visitors find behind this link")
+        self.e_comment.setEnabled(link.listed)
+        form.addRow("Comment", self.e_comment)
+        self.k_listed.toggled.connect(self._listed_toggled)
+        self.page_hint = label("The start page is switched off. Turn it on in Settings to publish it.",
+                               "faint", wrap=True)
+        self.page_hint.setVisible(link.listed and not cfg.page.enabled)
+        form.addRow("", self.page_hint)
         lay.addLayout(form)
         self.error = QLabel(objectName="banner", wordWrap=True)
         repolish(self.error, kind="error")
@@ -829,6 +911,12 @@ class LinkDialog(QDialog):
         self._preview()
         self.e_target.setFocus()
 
+    def _listed_toggled(self, on):
+        self.e_comment.setEnabled(on)
+        self.page_hint.setVisible(on and not self.cfg.page.enabled)
+        if on:
+            self.e_comment.setFocus()
+
     def _preview(self):
         slug = self.e_slug.text().strip().strip("/")
         self.preview.setText(self.cfg.short_url(slug or "…"))
@@ -837,7 +925,8 @@ class LinkDialog(QDialog):
         if not self.e_slug.text().strip():
             self.e_slug.setText(random_slug(self.taken))
         link = Link(self.e_slug.text(), self.e_target.text(), self.c_code.currentData(),
-                    self.k_query.isChecked(), self.e_note.text())
+                    self.k_query.isChecked(), self.e_note.text(),
+                    self.k_listed.isChecked(), self.e_comment.text())
         try:
             self.apply(validate(link))
         except LinkError as exc:
@@ -903,6 +992,7 @@ class DiffDialog(QDialog):
 COL_SLUG, COL_TARGET, COL_CODE, COL_CLICKS = range(4)
 SORT_ROLE = Qt.UserRole + 1
 NOTE_ROLE = Qt.UserRole + 2
+LISTED_ROLE = Qt.UserRole + 3
 
 
 class LinkModel(QAbstractTableModel):
@@ -944,6 +1034,10 @@ class LinkModel(QAbstractTableModel):
             return link.key
         if role == NOTE_ROLE:
             return link.note
+        if role == LISTED_ROLE:
+            return link.listed
+        if role == Qt.ToolTipRole and col == COL_SLUG and link.listed:
+            return "On the start page" + (f": {link.comment}" if link.comment else "")
         clicks = None if self.clicks is None else self.clicks.get(link.key, 0)
         if role == Qt.DisplayRole:
             return [link.slug, link.target, str(link.code), "" if clicks is None else f"{clicks:,}"][col]
@@ -970,11 +1064,12 @@ class LinkFilter(QSortFilterProxyModel):
         if not self.needle:
             return True
         link = self.sourceModel().links[row]
-        return any(self.needle in s.lower() for s in (link.slug, link.target, link.note))
+        return any(self.needle in s.lower() for s in (link.slug, link.target, link.note, link.comment))
 
 
 class LinkDelegate(QStyledItemDelegate):
-    """Short name with its note underneath; destination as host + muted path; type as a pill."""
+    """Short name with its note underneath (and a dot if it is on the start page);
+    destination as host + muted path; type as a pill."""
 
     def __init__(self, theme, parent=None):
         super().__init__(parent)
@@ -1002,10 +1097,17 @@ class LinkDelegate(QStyledItemDelegate):
             painter.setFont(font)
             painter.setPen(text_c)
             fm = painter.fontMetrics()
-            slug = fm.elidedText(index.data(), Qt.ElideRight, r.width())
+            listed = index.data(LISTED_ROLE)
+            slug = fm.elidedText(index.data(), Qt.ElideRight, r.width() - (14 if listed else 0))
+            h = fm.height()
+            top = r.center().y() - h + 1 if note else r.center().y() - h / 2
+            if listed:
+                painter.setRenderHint(QPainter.Antialiasing)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(self.theme["accent"]))
+                painter.drawEllipse(QPointF(r.x() + fm.horizontalAdvance(slug) + 9, top + h / 2 + 1), 3, 3)
+                painter.setPen(text_c)
             if note:
-                h = fm.height()
-                top = r.center().y() - h + 1
                 painter.drawText(QRectF(r.x(), top, r.width(), h), Qt.AlignLeft | Qt.AlignVCenter, slug)
                 painter.setFont(small)
                 painter.setPen(muted_c)
@@ -1193,6 +1295,15 @@ class DetailPanel(QFrame):
         c.addWidget(self.meta)
         self.note = label("", wrap=True)
         c.addWidget(self.note)
+        self.page_box = QWidget()
+        pb = QVBoxLayout(self.page_box)
+        pb.setContentsMargins(0, 10, 0, 0)
+        pb.setSpacing(6)
+        self.page_cap = label("", "caps")
+        pb.addWidget(self.page_cap)
+        self.page_text = label("", wrap=True, selectable=True)
+        pb.addWidget(self.page_text)
+        c.addWidget(self.page_box)
         c.addSpacing(8)
         c.addWidget(divider())
         c.addSpacing(8)
@@ -1259,6 +1370,10 @@ class DetailPanel(QFrame):
                           f"{'passes the ?query on' if link.forward_query else 'drops the ?query'}")
         self.note.setText(link.note)
         self.note.setVisible(bool(link.note))
+        self.page_box.setVisible(link.listed)
+        self.page_cap.setText("ON THE START PAGE" if cfg.page.enabled else "ON THE START PAGE  ·  SWITCHED OFF")
+        self.page_text.setText(link.comment or "Listed without a comment.")
+        repolish(self.page_text, role="" if link.comment else "muted")
         self.stats_box.setVisible(has_logs)
         self.no_stats.setVisible(not has_logs)
         if not has_logs:
@@ -1606,6 +1721,7 @@ class MainWindow(QMainWindow):
         m.addAction("Open short URL", lambda: webbrowser.open(self.cfg.short_url(link.slug)))
         m.addAction("Open destination", lambda: webbrowser.open(link.target))
         m.addSeparator()
+        m.addAction("Take off the start page" if link.listed else "Show on the start page…", self.toggle_listed)
         m.addAction("Edit…", self.edit_link)
         m.addAction("Delete", self.delete_link)
         m.exec(self.table.viewport().mapToGlobal(pos))
@@ -1631,7 +1747,8 @@ class MainWindow(QMainWindow):
             self._select(added[0].key)
             self.toast.show_message("Link saved. Publish to make it live.")
 
-    def edit_link(self):
+    def edit_link(self, preset: Link | None = None):
+        """Edit the selected link; preset replaces what the editor starts with."""
         link = self._selected()
         if link is None:
             return
@@ -1642,9 +1759,23 @@ class MainWindow(QMainWindow):
             self._commit(lambda d: d.update(link.slug, new))
             saved.append(new)
 
-        if LinkDialog(self, self.cfg, taken, copy.copy(link), apply).exec():
+        start = preset if isinstance(preset, Link) else copy.copy(link)
+        if LinkDialog(self, self.cfg, taken, start, apply).exec():
             self.load()
             self._select(saved[0].key)
+
+    def toggle_listed(self):
+        link = self._selected()
+        if link is None:
+            return
+        if not link.listed:
+            # Listing wants a public comment, so open the editor with the box ticked.
+            link = copy.copy(link)
+            link.listed = True
+            return self.edit_link(link)
+        self._commit(lambda d: d.update(link.slug, dataclasses.replace(link, listed=False, comment="")))
+        self.load()
+        self.toast.show_message(f"{link.slug} is off the start page once you publish.")
 
     def delete_link(self):
         if self.doc is None or self.search.hasFocus():
@@ -1702,39 +1833,52 @@ class MainWindow(QMainWindow):
         if not self.ws.exists():
             return
 
-        def got(pair):
-            remote, local = pair
-            if remote == local:
-                self.ws.push(remote=remote)
+        name = self.cfg.page.file
+
+        def got(found):
+            (remote, local), (page_remote, page) = found
+            page_same = page is None or page_remote == page
+            if remote == local and page_same:
+                self.ws.push(remote=remote, page_remote=page_remote)
                 self._update_state()
                 self.toast.show_message("The server already has this version.")
                 return
             if not self.cfg.review_before_publish:
-                self._upload(remote)
+                self._upload(remote, page_remote)
                 return
-            diff = diff_text(remote, local, "on the server", "after publishing") or "(new file)"
+            diff = diff_text(remote, local, "on the server", "after publishing")
+            if not page_same:
+                diff += diff_text(page_remote, page, f"{name} on the server", f"{name} after publishing")
             if DiffDialog(self, self.theme, "Publish changes", f"Uploading to {self.cfg.ftp.host}",
-                          diff, "Publish").exec():
-                self._upload(remote)
+                          diff or "(new file)", "Publish").exec():
+                self._upload(remote, page_remote)
 
-        self.tasks.run(self.ws.preview_push, got, "Comparing")
+        self.tasks.run(lambda: (self.ws.preview_push(), self.ws.preview_page()), got, "Comparing")
 
-    def _upload(self, remote, force=False):
+    def _upload(self, remote, page_remote, force=False, replace_page=False):
         def done(_):
             self._update_state()
             self.toast.show_message("Published. Your links are live.")
 
         def failed(exc):
-            if isinstance(exc, SyncConflict):
+            if isinstance(exc, PageConflict):
+                name = self.cfg.page.file
+                if ask(self, f"The server already has a {name}",
+                       f"It was not made by htlinks. Replace it with the start page? The server's version "
+                       "is saved in the backups folder. Or cancel and switch the start page off in Settings.",
+                       "Replace", danger=True):
+                    self._upload(remote, page_remote, force, replace_page=True)
+            elif isinstance(exc, SyncConflict):
                 if ask(self, "The file on the server changed",
                        "Someone or something edited it since your last sync. Overwrite it anyway? "
                        "The server's version is saved in the backups folder. Or cancel and reload it first.",
                        "Overwrite", danger=True):
-                    self._upload(remote, force=True)
-                return
-            show_error(self, exc)
+                    self._upload(remote, page_remote, force=True, replace_page=replace_page)
+            else:
+                show_error(self, exc)
 
-        self.tasks.run(lambda: self.ws.push(force=force, remote=remote), done, "Uploading", failed)
+        self.tasks.run(lambda: self.ws.push(force=force, remote=remote, page_remote=page_remote,
+                                            replace_page=replace_page), done, "Uploading", failed)
 
     def open_settings(self):
         dlg = SetupDialog(self, self.cfg, first_run=False)
