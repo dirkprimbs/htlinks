@@ -298,6 +298,10 @@ python -m unittest discover -s tests
 The core (`htaccess.py`, `workspace.py`, `ftp.py`, `page.py`, `logstats.py`) has no
 third-party dependencies; `cli.py` and `gui.py` are thin layers on top.
 
+### Development process
+
+Built on Linux in VS Code. I write very little code by hand and read the codebase selectively. Initial implementation leans on Claude Code (Opus or Fable), followed by OpenCode with various models via OpenRouter—often Gemini Neon as the main driver—for architecture reviews, bug hunting, detailed architecture and refactoring. Everything else is done manually with the usual tools.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
