@@ -26,6 +26,7 @@ BEGIN = "# BEGIN htlinks"
 END = "# END htlinks"
 BEGIN_LINE = BEGIN + " -- managed by htlinks; edits inside this block are overwritten"
 LISTED = "#+"  # comment prefix: this link is shown on the start page
+IMAGE = "#@"   # comment prefix: preview image URL for a listed link
 
 CODES = (301, 302, 303, 307, 308)
 CODE_HELP = {
@@ -65,9 +66,11 @@ class Link:
     code: int = 302
     forward_query: bool = False
     note: str = ""
-    # Shown on the start page (index.html), with comment as its public text.
+    # Shown on the start page (index.html), with comment as its public text
+    # and optional preview image URL (http(s)://... or root-relative /...).
     listed: bool = False
     comment: str = ""
+    image: str = ""
 
     @property
     def key(self) -> str:
@@ -122,7 +125,14 @@ def validate(link: Link) -> Link:
     note = " ".join(link.note.split())
     listed = bool(link.listed)
     comment = " ".join(link.comment.split()) if listed else ""
-    return Link(slug, target, code, bool(link.forward_query), note, listed, comment)
+    image = link.image.strip() if listed else ""
+    if image:
+        img_parts = urlsplit(image)
+        is_rel = image.startswith("/") and not image.startswith("//")
+        is_http = img_parts.scheme in ("http", "https") and bool(img_parts.netloc)
+        if not (is_rel or is_http):
+            raise LinkError(f"'{link.image}' is not a valid image URL (use https://... or /path/...).")
+    return Link(slug, target, code, bool(link.forward_query), note, listed, comment, image)
 
 
 def random_slug(taken: set[str], length: int = 5) -> str:
@@ -185,7 +195,7 @@ class Document:
         if end is None:
             raise LinkError(f"Found '{BEGIN}' but no matching '{END}' line.")
         doc = cls(before=lines[:start], after=lines[end + 1:], has_block=True, newline=newline)
-        note, listed, comment = "", False, ""
+        note, listed, comment, image = "", False, "", ""
         for raw in lines[start + 1:end]:
             line = raw.strip()
             if not line:
@@ -193,14 +203,17 @@ class Document:
             if line.startswith(LISTED):
                 listed, comment = True, line[len(LISTED):].strip()
                 continue
+            if line.startswith(IMAGE):
+                image = line[len(IMAGE):].strip()
+                continue
             if line.startswith("#"):
                 note = line.lstrip("#").strip()
                 continue
             link = parse_rule(line)
             if link is None:
                 raise LinkError(f"Unrecognised line inside the htlinks block: {line}")
-            link.note, link.listed, link.comment = note, listed, comment
-            note, listed, comment = "", False, ""
+            link.note, link.listed, link.comment, link.image = note, listed, comment, (image if listed else "")
+            note, listed, comment, image = "", False, "", ""
             doc.links.append(link)
         return doc
 
@@ -214,6 +227,8 @@ class Document:
                     out.append(f"# {link.note}")
                 if link.listed:
                     out.append(f"{LISTED} {link.comment}".rstrip())
+                    if link.image:
+                        out.append(f"{IMAGE} {link.image}")
                 out.append(link.rule(pad))
             out.append(END)
         out.extend(self.after)

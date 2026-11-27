@@ -1,11 +1,12 @@
-"""The start page: a small index.html for the short-link domain.
+"""The start page: a self-contained index.html for the short-link domain.
 
 Without it, the bare domain answers with "403 Forbidden" or an empty listing.
-The page says whose links these are, points home, offers a contact link and
-lists the short links that were marked as listed, each with its public comment.
+The page says whose links these are, offers a top navigation bar and light/dark
+theme toggle, points home, offers a contact link, and lists the short links that
+were marked as listed — each with its public comment and optional preview image.
 
-It is one self-contained file: no scripts, no fonts or images from elsewhere,
-light and dark following the visitor's system. The output depends only on the
+It is one self-contained file with zero external requests (other than any
+preview images assigned to listed links). The output depends only on the
 settings and the links, so the same input always gives the same bytes; that is
 how htlinks knows whether the published copy is current.
 """
@@ -26,62 +27,267 @@ GENERATOR = '<meta name="generator" content="htlinks">'
 
 _ICON = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect x="4" y="4" width="56" height="56" rx="14" fill="#2a78d6"/>'
+    '<rect x="4" y="4" width="56" height="56" rx="14" fill="#0C7C74"/>'
     '<path d="M27 37l12-12M30 23h11v11" fill="none" stroke="#fff" stroke-width="4.5" '
     'stroke-linecap="round" stroke-linejoin="round"/>'
     '<path d="M33 41v2a4 4 0 0 1-4 4H21a4 4 0 0 1-4-4v-8a4 4 0 0 1 4-4h2" fill="none" stroke="#fff" '
     'stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" opacity=".75"/></svg>'
 )
 
+_ICON_EXTERNAL = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>'
+)
+
+_ICON_COPY = (
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>'
+    '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+)
+
+_THEME_PREPAINT = """\
+(function () {
+  var mode = 'auto';
+  try {
+    var saved = localStorage.getItem('theme');
+    if (saved === 'light' || saved === 'dark') mode = saved;
+  } catch (e) {}
+  var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  var root = document.documentElement;
+  root.setAttribute('data-theme-mode', mode);
+  if (dark) root.setAttribute('data-theme', 'dark');
+})();"""
+
+_SCRIPT = """\
+(function () {
+  var btn = document.querySelector('.theme-toggle');
+  if (btn) {
+    var root = document.documentElement;
+    var mq = window.matchMedia('(prefers-color-scheme: dark)');
+    var nextMode = { auto: 'light', light: 'dark', dark: 'auto' };
+    var labels = {
+      auto: 'Theme: follow system. Click for light.',
+      light: 'Theme: light. Click for dark.',
+      dark: 'Theme: dark. Click to follow system.'
+    };
+    function apply(mode) {
+      var dark = mode === 'dark' || (mode === 'auto' && mq.matches);
+      root.setAttribute('data-theme-mode', mode);
+      if (dark) root.setAttribute('data-theme', 'dark');
+      else root.removeAttribute('data-theme');
+      btn.setAttribute('aria-label', labels[mode]);
+      btn.setAttribute('title', labels[mode]);
+    }
+    apply(root.getAttribute('data-theme-mode') || 'auto');
+    btn.addEventListener('click', function () {
+      var cur = root.getAttribute('data-theme-mode') || 'auto';
+      var nxt = nextMode[cur] || 'auto';
+      try {
+        if (nxt === 'auto') localStorage.removeItem('theme');
+        else localStorage.setItem('theme', nxt);
+      } catch (e) {}
+      apply(nxt);
+    });
+    mq.addEventListener('change', function () {
+      if ((root.getAttribute('data-theme-mode') || 'auto') === 'auto') apply('auto');
+    });
+  }
+  document.addEventListener('click', function (e) {
+    var copy = e.target.closest('[data-copy-url]');
+    if (!copy) return;
+    var url = copy.getAttribute('data-copy-url') || '';
+    if (!url || !navigator.clipboard || !navigator.clipboard.writeText) return;
+    var span = copy.querySelector('span');
+    navigator.clipboard.writeText(url).then(function () {
+      if (span) {
+        span.textContent = 'Copied!';
+        setTimeout(function () { span.textContent = 'Copy'; }, 1600);
+      }
+    });
+  });
+})();"""
+
 _CSS = """\
 :root {
-  color-scheme: light dark;
-  --bg: #f5f5f3; --surface: #ffffff; --border: #dedcd7; --hover: #c9c7c1;
-  --text: #141413; --muted: #5f5e5a; --faint: #8a8984; --accent: #2367bd;
+  color-scheme: light;
+  --text-main: #242424; --text-muted: #666666; --text-faint: #8A8A8A;
+  --accent: #0C7C74; --accent-hover: #09665F; --accent-soft: rgba(12, 124, 116, 0.10); --accent-fg: #FFFFFF;
+  --bg: #FFFFFF; --header-bg: rgba(255, 255, 255, 0.92);
+  --surface: #FAFAFA; --surface-strong: #F2F2F2;
+  --border: #E9E9E9; --border-strong: #D6D6D6;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04); --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.07);
+  --radius: 14px;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #18181a; --surface: #212124; --border: #38383d; --hover: #55555c;
-    --text: #efefec; --muted: #a9a8a2; --faint: #85847f; --accent: #74aef0;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --text-main: #E8E8E8; --text-muted: #A0A0A0; --text-faint: #787878;
+  --accent: #44A49C; --accent-hover: #58B8B0; --accent-soft: rgba(68, 164, 156, 0.14); --accent-fg: #141414;
+  --bg: #181818; --header-bg: rgba(24, 24, 24, 0.92);
+  --surface: #212121; --surface-strong: #2A2A2A;
+  --border: #2F2F2F; --border-strong: #424242;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25); --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
 }
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; min-height: 100vh; display: flex; flex-direction: column;
-  background: var(--bg); color: var(--text);
-  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg); color: var(--text-main);
+  font: 16px/1.55 "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-main { flex: 1; width: 100%; max-width: 44rem; margin: 0 auto; padding: 14vh 1.25rem 3rem; }
-h1 { margin: 0; font-size: clamp(1.9rem, 6vw, 2.75rem); line-height: 1.15; letter-spacing: -0.02em; overflow-wrap: anywhere; }
-.intro { margin: 0.9rem 0 0; max-width: 34rem; font-size: 1.1rem; color: var(--muted); }
-.home { margin: 1.4rem 0 0; }
-.home a { font-weight: 600; text-decoration: none; }
-.home a:hover { text-decoration: underline; }
-a { color: var(--accent); }
-a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
-h2 { margin: 3.2rem 0 0.8rem; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
-li a {
-  display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 1rem; align-items: baseline;
-  padding: 0.95rem 1.1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-  color: inherit; text-decoration: none; transition: border-color 0.15s, transform 0.15s;
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 50;
+  background: var(--header-bg); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
 }
-li a:hover { border-color: var(--hover); transform: translateY(-1px); }
-.short { font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; font-size: 0.95rem; color: var(--faint); overflow-wrap: anywhere; }
-.short b { font-weight: 600; color: var(--accent); }
-.dest { font-size: 0.85rem; color: var(--faint); white-space: nowrap; }
-.comment { grid-column: 1 / -1; color: var(--text); }
-footer { width: 100%; max-width: 44rem; margin: 0 auto; padding: 1.5rem 1.25rem 2rem; font-size: 0.875rem; color: var(--faint); }
-footer a { color: var(--muted); text-decoration: none; }
-footer a:hover { color: var(--text); text-decoration: underline; }
-footer span + span::before { content: "·"; margin: 0 0.6em; }
-@media (max-width: 30rem) {
-  main { padding-top: 8vh; }
-  li a { grid-template-columns: 1fr; }
-  .dest { order: 1; }
+.topbar-inner {
+  max-width: 1080px; margin: 0 auto; padding: 12px 24px;
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
 }
-@media (prefers-reduced-motion: reduce) { li a { transition: none; } li a:hover { transform: none; } }
+.brand {
+  font-weight: 700; font-size: 15px; color: var(--text-main); letter-spacing: -0.01em;
+  display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+}
+.brand:hover { color: var(--accent); text-decoration: none; }
+.brand-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.nav-right { display: flex; align-items: center; gap: 6px; }
+.nav-links { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.nav-links a {
+  display: inline-block; padding: 5px 10px; border-radius: 8px;
+  font-size: 14px; color: var(--text-muted); transition: background 140ms ease, color 140ms ease;
+}
+.nav-links a:hover { color: var(--text-main); background: var(--surface-strong); text-decoration: none; }
+.nav-links a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+
+.theme-toggle {
+  appearance: none; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
+  width: 34px; height: 34px; border-radius: 8px;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  margin-left: 6px; flex-shrink: 0; transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.theme-toggle:hover { color: var(--text-main); border-color: var(--border-strong); background: var(--surface-strong); }
+.theme-toggle svg { display: none; }
+:root[data-theme-mode="auto"] .theme-toggle .icon-auto,
+:root[data-theme-mode="light"] .theme-toggle .icon-sun,
+:root[data-theme-mode="dark"] .theme-toggle .icon-moon { display: block; }
+
+.masthead {
+  background: radial-gradient(900px 260px at 12% -10%, var(--accent-soft), transparent 70%), var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.masthead-inner {
+  max-width: 1080px; margin: 0 auto; padding: 44px 24px 36px;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+}
+.masthead-copy { max-width: 660px; }
+.eyebrow {
+  font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  color: var(--accent); margin: 0 0 10px;
+}
+h1 {
+  margin: 0 0 12px; font-size: clamp(30px, 4.5vw, 42px);
+  line-height: 1.12; letter-spacing: -0.025em; overflow-wrap: anywhere;
+}
+.intro { margin: 0; font-size: 17px; color: var(--text-muted); line-height: 1.55; }
+.masthead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.stat-pill {
+  display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 999px;
+  background: var(--bg); border: 1px solid var(--border); font-size: 13px; font-weight: 700; color: var(--text-main);
+}
+.home-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--border); font-size: 14px; font-weight: 700; color: var(--text-main);
+  transition: border-color 140ms ease, color 140ms ease;
+}
+.home-pill:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
+
+main { flex: 1; width: 100%; max-width: 1080px; margin: 0 auto; padding: 36px 24px 56px; }
+h2.section-heading {
+  display: flex; align-items: center; gap: 14px;
+  margin: 0 0 18px; font-size: 12px; font-weight: 700; letter-spacing: 0.1em;
+  text-transform: uppercase; color: var(--text-faint);
+}
+h2.section-heading::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+
+ul.links-grid {
+  list-style: none; margin: 0; padding: 0;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px;
+}
+li.link-card {
+  display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  overflow: hidden; box-shadow: var(--shadow-sm);
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+li.link-card:hover { transform: translateY(-2px); border-color: var(--border-strong); box-shadow: var(--shadow-md); }
+
+.card-media {
+  position: relative; display: block; aspect-ratio: 16 / 10;
+  overflow: hidden; background: var(--surface-strong); border-bottom: 1px solid var(--border);
+}
+.card-media img {
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  transition: transform 320ms ease;
+}
+li.link-card:hover .card-media img { transform: scale(1.03); }
+
+.card-body { padding: 18px 20px 16px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+.card-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.short {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere;
+}
+.short a { color: inherit; text-decoration: none; }
+.short a:hover { text-decoration: none; }
+.short b { font-weight: 700; color: var(--accent); }
+.dest { font-size: 13px; color: var(--text-faint); white-space: nowrap; }
+.comment { margin: 0; font-size: 16px; color: var(--text-main); line-height: 1.45; }
+
+.card-actions {
+  padding: 12px 20px 16px; border-top: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.btn-primary {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px; border-radius: 9px;
+  background: var(--accent); color: var(--accent-fg); font-size: 13px; font-weight: 700;
+  text-decoration: none; transition: background 140ms ease;
+}
+.btn-primary:hover { background: var(--accent-hover); text-decoration: none; }
+.action-chip {
+  appearance: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text-muted);
+  font-family: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.action-chip:hover { color: var(--text-main); border-color: var(--border-strong); background: var(--surface-strong); }
+
+footer {
+  width: 100%; max-width: 1080px; margin: 0 auto; padding: 24px 24px 44px;
+  border-top: 1px solid var(--border); font-size: 14px; color: var(--text-muted);
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+}
+footer a { color: var(--accent); text-decoration: none; }
+footer a:hover { text-decoration: underline; }
+.footer-items { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+
+@media (max-width: 780px) {
+  ul.links-grid { grid-template-columns: 1fr; }
+  .masthead-inner { padding: 32px 20px 28px; }
+  main { padding: 24px 20px 44px; }
+  .topbar-inner { padding: 10px 16px; }
+  .nav-links a { padding: 5px 8px; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  li.link-card, .card-media img { transition: none; }
+  li.link-card:hover { transform: none; }
+  li.link-card:hover .card-media img { transform: none; }
+}
 """
 
 
@@ -110,6 +316,26 @@ def home_href(value: str) -> str | None:
     return value if parts.scheme in ("http", "https") and parts.netloc else None
 
 
+def image_href(value: str) -> str | None:
+    """Validate an image URL: absolute http(s) or root-relative /path."""
+    value = value.strip()
+    if not value:
+        return None
+    if value.startswith("/") and not value.startswith("//"):
+        return value
+    parts = urlsplit(value)
+    return value if parts.scheme in ("http", "https") and parts.netloc else None
+
+
+def _nav_href(value: str) -> str | None:
+    value = value.strip()
+    if not value:
+        return None
+    if value == "/" or (value.startswith("/") and not value.startswith("//")):
+        return value
+    return home_href(value)
+
+
 def _host(url: str) -> str:
     host = urlsplit(url).hostname or ""
     return host[4:] if host.startswith("www.") else host
@@ -119,10 +345,47 @@ def listed(links: list[Link]) -> list[Link]:
     return [l for l in links if l.listed]
 
 
+def _render_nav_links(cfg: Config, home: str | None, home_label: str, contact: str | None) -> str:
+    p = cfg.page
+    items: list[str] = []
+    if p.nav_links:
+        for entry in p.nav_links:
+            if not isinstance(entry, dict):
+                continue
+            label = str(entry.get("label", "")).strip()
+            href = _nav_href(str(entry.get("url", "")))
+            if not label or not href:
+                continue
+            is_current = bool(entry.get("current")) or href == "/" or (
+                cfg.host and _host(href).lower() == cfg.host.lower()
+            )
+            attrs = ' aria-current="page"' if is_current else ""
+            if entry.get("external"):
+                attrs += ' target="_blank" rel="noopener"'
+            items.append(f'<a href="{escape(href)}"{attrs}>{escape(label)}</a>')
+    else:
+        if home:
+            items.append(f'<a href="{escape(home)}">{escape(home_label)}</a>')
+        if contact:
+            items.append(f'<a href="{escape(contact)}">Contact</a>')
+    if not items:
+        return ""
+    return '<nav aria-label="Sites"><div class="nav-links">' + "".join(items) + "</div></nav>"
+
+
 def render(cfg: Config, links: list[Link]) -> str:
     p = cfg.page
     site = cfg.host
     title = p.title.strip() or site
+    home = home_href(p.home_url)
+    home_label = p.home_label.strip() or (_host(home) if home else "")
+    contact = contact_href(p.contact)
+    brand_label = p.brand.strip() or home_label or site or title
+    brand_href = home or "/"
+
+    nav_html = _render_nav_links(cfg, home, home_label, contact)
+    shown = listed(links)
+
     out = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -133,42 +396,102 @@ def render(cfg: Config, links: list[Link]) -> str:
         f"<title>{escape(title)}</title>",
         f'<link rel="icon" href="data:image/svg+xml,{quote(_ICON)}">',
         f"<style>\n{_CSS}</style>",
+        f"<script>\n{_THEME_PREPAINT}\n</script>",
         "</head>",
         "<body>",
-        "<main>",
-        f"<h1>{escape(title)}</h1>",
+        '<header class="topbar">',
+        '  <div class="topbar-inner">',
+        f'    <a class="brand" href="{escape(brand_href)}"><span class="brand-dot" aria-hidden="true"></span>{escape(brand_label)}</a>',
+        '    <div class="nav-right">',
+        f"      {nav_html}" if nav_html else "",
+        '      <button type="button" class="theme-toggle" aria-label="Theme: follow system. Click for light." title="Theme: follow system. Click for light.">',
+        '        <svg class="icon-auto" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+        '        <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
+        '        <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
+        "      </button>",
+        "    </div>",
+        "  </div>",
+        "</header>",
+        '<section class="masthead">',
+        '  <div class="masthead-inner">',
+        '    <div class="masthead-copy">',
     ]
+    if site:
+        out.append(f'      <p class="eyebrow">{escape(site)}</p>')
+    out.append(f"      <h1>{escape(title)}</h1>")
     if p.intro.strip():
-        out.append(f'<p class="intro">{escape(p.intro.strip())}</p>')
-    home = home_href(p.home_url)
-    home_label = p.home_label.strip() or (_host(home) if home else "")
-    if home:
-        out.append(f'<p class="home"><a href="{escape(home)}">{escape(home_label)} →</a></p>')
+        out.append(f'      <p class="intro">{escape(p.intro.strip())}</p>')
+    out.append("    </div>")
 
-    shown = listed(links)
+    meta_items: list[str] = []
     if shown:
-        out.append("<h2>Short links</h2>")
-        out.append("<ul>")
+        count_label = f"{len(shown)} short link" + ("" if len(shown) == 1 else "s")
+        meta_items.append(f'<span class="stat-pill">{escape(count_label)}</span>')
+    if home and not p.nav_links:
+        meta_items.append(f'<a class="home-pill" href="{escape(home)}">{escape(home_label)} {_ICON_EXTERNAL}</a>')
+    if meta_items:
+        out.append('    <div class="masthead-meta">' + "".join(meta_items) + "</div>")
+
+    out += [
+        "  </div>",
+        "</section>",
+        "<main>",
+    ]
+
+    if shown:
+        out.append('  <h2 class="section-heading">Short links</h2>')
+        out.append('  <ul class="links-grid">')
         for link in shown:
-            out.append(
-                f'<li><a href="{escape(cfg.short_url(link.slug))}">'
-                f'<span class="short">{escape(site)}/<b>{escape(link.slug)}</b></span>'
+            short_href = cfg.short_url(link.slug)
+            img = image_href(link.image)
+            alt = link.comment or f"{site}/{link.slug}"
+            card = ['    <li class="link-card">']
+            if img:
+                card.append(
+                    f'      <a class="card-media" href="{escape(short_href)}" tabindex="-1" aria-hidden="true">'
+                    f'<img src="{escape(img)}" alt="{escape(alt)}" loading="lazy" decoding="async"></a>'
+                )
+            card.append('      <div class="card-body">')
+            card.append(
+                '        <div class="card-meta">'
+                f'<span class="short"><a href="{escape(short_href)}">{escape(site)}/<b>{escape(link.slug)}</b></a></span>'
                 f'<span class="dest">→ {escape(_host(link.target))}</span>'
-                + (f'<span class="comment">{escape(link.comment)}</span>' if link.comment else "")
-                + "</a></li>"
+                "</div>"
             )
-        out.append("</ul>")
+            if link.comment:
+                card.append(f'        <p class="comment">{escape(link.comment)}</p>')
+            card.append("      </div>")
+            card.append(
+                '      <div class="card-actions">'
+                f'<a class="btn-primary" href="{escape(short_href)}">Open link {_ICON_EXTERNAL}</a>'
+                f'<button type="button" class="action-chip" data-copy-url="{escape(short_href)}" '
+                f'aria-label="Copy {escape(short_href)}">{_ICON_COPY}<span>Copy</span></button>'
+                "</div>"
+            )
+            card.append("    </li>")
+            out.extend(card)
+        out.append("  </ul>")
     out.append("</main>")
 
-    foot = []
-    if home:
-        foot.append(f'<a href="{escape(home)}">{escape(home_label)}</a>')
-    contact = contact_href(p.contact)
-    if contact:
-        foot.append(f'<a href="{escape(contact)}">Contact</a>')
+    foot_left = []
+    foot_right = []
     if p.source_link:
-        foot.append(f'Made with htlinks: <a href="{SOURCE_URL}">source on GitHub</a>')
-    if foot:
-        out.append("<footer>" + "".join(f"<span>{item}</span>" for item in foot) + "</footer>")
-    out += ["</body>", "</html>"]
-    return "\n".join(out) + "\n"
+        foot_left.append(f'Made with htlinks: <a href="{SOURCE_URL}">source on GitHub</a>')
+    if home:
+        foot_right.append(f'<a href="{escape(home)}">{escape(home_label)}</a>')
+    if contact:
+        foot_right.append(f'<a href="{escape(contact)}">Contact</a>')
+    if foot_left or foot_right:
+        out.append("<footer>")
+        if foot_left:
+            out.append('  <div class="footer-items">' + "".join(f"<span>{item}</span>" for item in foot_left) + "</div>")
+        if foot_right:
+            out.append('  <div class="footer-items">' + "".join(f"<span>{item}</span>" for item in foot_right) + "</div>")
+        out.append("</footer>")
+
+    out += [
+        f"<script>\n{_SCRIPT}\n</script>",
+        "</body>",
+        "</html>",
+    ]
+    return "\n".join(line for line in out if line != "") + "\n"

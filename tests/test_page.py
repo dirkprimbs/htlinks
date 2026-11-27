@@ -37,6 +37,21 @@ class ListingTests(unittest.TestCase):
     def test_comment_needs_listing(self):
         self.assertEqual(validate(Link("a", "https://example.org", comment="x")).comment, "")
 
+    def test_image_round_trips_and_validates(self):
+        doc = Document.parse("RewriteEngine On\n")
+        doc.add(Link("talk", "https://example.org/t", listed=True, comment="My talk",
+                     image="https://example.org/card.png"))
+        doc.add(Link("rel", "https://example.org/r", listed=True, image="/previews/r.png"))
+        text = doc.render()
+        self.assertIn("#+ My talk\n#@ https://example.org/card.png\nRewriteRule ^talk/?$", text)
+        self.assertIn("#+\n#@ /previews/r.png\nRewriteRule ^rel/?$", text)
+        again = Document.parse(text)
+        self.assertEqual(again.links, doc.links)
+        self.assertEqual(validate(Link("a", "https://example.org", image="https://example.org/x.png")).image, "")
+        from htlinks.htaccess import LinkError
+        with self.assertRaises(LinkError):
+            validate(Link("a", "https://example.org", listed=True, image="javascript:alert(1)"))
+
     def test_files_without_listings_are_unchanged(self):
         text = ("RewriteEngine On\n# BEGIN htlinks -- managed by htlinks; edits inside this block are overwritten\n"
                 "# a note\nRewriteRule ^a/?$ https://example.org [R=302,NE,QSD,NC,L]\n# END htlinks\n")
@@ -79,8 +94,32 @@ class RenderTests(unittest.TestCase):
         self.assertIsNone(page.home_href("javascript:alert(1)"))
         self.assertIsNone(page.contact_href("javascript:alert(1)"))
         self.assertIsNone(page.contact_href("call me"))
+        self.assertIsNone(page.image_href("javascript:alert(1)"))
+        self.assertIsNone(page.image_href("//evil.example/x.png"))
+        self.assertEqual(page.image_href("/previews/ok.png"), "/previews/ok.png")
+        self.assertEqual(page.image_href("https://example.org/ok.png"), "https://example.org/ok.png")
         self.assertEqual(page.contact_href("https://example.org/contact"), "https://example.org/contact")
         self.assertEqual(page.contact_href("mailto:a@b.c"), "mailto:a@b.c")
+
+    def test_preview_image_and_top_nav_render(self):
+        self.cfg.page.brand = "Dirk Primbs"
+        self.cfg.page.nav_links = [
+            {"label": "Home", "url": "https://primbs.ca/"},
+            {"label": "Links", "url": "https://sho.rt/"},
+            {"label": "Bad", "url": "javascript:alert(1)"},
+        ]
+        links = [
+            Link("talk", "https://slides.example.org/x", listed=True,
+                 comment="Talk slides", image="https://slides.example.org/card.png"),
+            Link("plain", "https://example.org/p", listed=True, comment="No image"),
+        ]
+        html = page.render(self.cfg, links)
+        self.assertIn("Dirk Primbs", html)
+        self.assertIn('<a href="https://primbs.ca/">Home</a>', html)
+        self.assertIn('<a href="https://sho.rt/" aria-current="page">Links</a>', html)
+        self.assertNotIn("javascript:alert", html)
+        self.assertIn('<img src="https://slides.example.org/card.png" alt="Talk slides"', html)
+        self.assertEqual(html.count('class="card-media"'), 1)
 
 
 class PublishTests(unittest.TestCase):

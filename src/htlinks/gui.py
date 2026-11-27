@@ -889,6 +889,9 @@ class LinkDialog(QDialog):
         self.e_comment = QLineEdit(link.comment, placeholderText="Public: what visitors find behind this link")
         self.e_comment.setEnabled(link.listed)
         form.addRow("Comment", self.e_comment)
+        self.e_image = QLineEdit(link.image, placeholderText="Optional: preview image URL (https://… or /path)")
+        self.e_image.setEnabled(link.listed)
+        form.addRow("Preview image", self.e_image)
         self.k_listed.toggled.connect(self._listed_toggled)
         self.page_hint = label("The start page is switched off. Turn it on in Settings to publish it.",
                                "faint", wrap=True)
@@ -913,6 +916,7 @@ class LinkDialog(QDialog):
 
     def _listed_toggled(self, on):
         self.e_comment.setEnabled(on)
+        self.e_image.setEnabled(on)
         self.page_hint.setVisible(on and not self.cfg.page.enabled)
         if on:
             self.e_comment.setFocus()
@@ -926,7 +930,7 @@ class LinkDialog(QDialog):
             self.e_slug.setText(random_slug(self.taken))
         link = Link(self.e_slug.text(), self.e_target.text(), self.c_code.currentData(),
                     self.k_query.isChecked(), self.e_note.text(),
-                    self.k_listed.isChecked(), self.e_comment.text())
+                    self.k_listed.isChecked(), self.e_comment.text(), self.e_image.text())
         try:
             self.apply(validate(link))
         except LinkError as exc:

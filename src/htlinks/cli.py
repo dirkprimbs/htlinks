@@ -223,9 +223,9 @@ def cmd_add(args) -> int:
         slug, url = random_slug({l.key for l in doc.links}), args.slug_or_url
     else:
         slug, url = args.slug_or_url, args.url
-    listed = args.list or args.comment is not None
+    listed = args.list or args.comment is not None or args.image is not None
     link = doc.add(Link(slug, url, args.code or cfg.default_code, args.query, args.note or "",
-                        listed, args.comment or ""))
+                        listed, args.comment or "", args.image or ""))
     ws.save(doc)
     print(cfg.short_url(link.slug))
     _page_hint(cfg, link)
@@ -253,9 +253,10 @@ def cmd_edit(args) -> int:
         args.code or old.code,
         old.forward_query if args.query is None else args.query,
         old.note if args.note is None else args.note,
-        # --comment alone lists the link too; --no-list takes it off the page.
-        (old.listed or args.comment is not None) if args.list is None else args.list,
+        # --comment or --image alone lists the link too; --no-list takes it off the page.
+        (old.listed or args.comment is not None or args.image is not None) if args.list is None else args.list,
         old.comment if args.comment is None else args.comment,
+        old.image if args.image is None else args.image,
     )
     new = doc.update(old.slug, new)
     ws.save(doc)
@@ -523,6 +524,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--note", help="a private note stored with the link")
     sp.add_argument("--list", action="store_true", help="show the link on the start page")
     sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
+    sp.add_argument("--image", help="preview image URL for the link on the start page (implies --list)")
     sp.add_argument("--push", action="store_true", help="publish right away")
 
     sp = cmd("edit", cmd_edit, "change a link")
@@ -535,6 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--list", action=argparse.BooleanOptionalAction, default=None,
                     help="show the link on the start page, or take it off again")
     sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
+    sp.add_argument("--image", help="preview image URL for the link on the start page (implies --list)")
     sp.add_argument("--push", action="store_true")
 
     sp = cmd("rm", cmd_rm, "remove links")

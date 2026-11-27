@@ -71,13 +71,17 @@ class PageSettings:
     # Publish a start page (index.html) next to the .htaccess.
     enabled: bool = False
     file: str = "index.html"
+    # Brand label in the top bar. Empty = home_label or the host name.
+    brand: str = ""
     # Heading and browser title. Empty = the host name.
     title: str = ""
     # A sentence or two under the heading.
     intro: str = ""
-    # "Home" link in the footer, e.g. your main website. Empty label = its host.
+    # "Home" link in the top bar / footer, e.g. your main website. Empty label = its host.
     home_url: str = ""
     home_label: str = ""
+    # Optional top navigation menu items: [{"label": "Apps", "url": "https://..."}].
+    nav_links: list[dict[str, str]] = field(default_factory=list)
     # Email address or URL behind the "Contact" link. Empty = no link.
     contact: str = ""
     # Footer link to the htlinks source code.
