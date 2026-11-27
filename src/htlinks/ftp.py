@@ -85,11 +85,28 @@ def download(settings: FTPSettings, password: str, name: str | None = None) -> b
         return _retrieve(ftp, name or settings.remote_file)
 
 
+def _ensure_remote_dirs(ftp: ftplib.FTP, remote_path: str) -> None:
+    parent = posixpath.dirname(remote_path.lstrip("/"))
+    if not parent or parent == ".":
+        return
+    cur = ""
+    for part in parent.split("/"):
+        if not part:
+            continue
+        cur = f"{cur}/{part}" if cur else part
+        try:
+            ftp.mkd(cur)
+        except ftplib.error_perm:
+            # 550 when the directory already exists; if it truly failed, STOR below will fail loudly.
+            pass
+
+
 def upload(settings: FTPSettings, password: str, data: bytes, name: str | None = None) -> None:
     """Upload via a temporary name and rename, so Apache never reads half a file."""
     name = name or settings.remote_file
     tmp = name + ".htlinks-upload"
     with connect(settings, password) as ftp:
+        _ensure_remote_dirs(ftp, name)
         ftp.storbinary(f"STOR {tmp}", BytesIO(data))
         try:
             ftp.rename(tmp, name)

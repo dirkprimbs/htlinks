@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import shutil
 import sys
 import tempfile
 import threading
@@ -29,6 +30,7 @@ from . import config as config_mod
 from . import ftp as ftp_mod
 from . import logstats
 from . import page as page_mod
+from . import preview as preview_mod
 from .config import Config
 from .htaccess import CODE_HELP, CODES, Link, LinkError, random_slug, validate
 from .workspace import PageConflict, SyncConflict, Workspace, diff_text
@@ -636,6 +638,9 @@ class SetupDialog(QDialog):
         form.addRow("Contact", self.e_pcontact)
         self.k_psource = QCheckBox("Link to the htlinks source code", checked=pg.source_link)
         form.addRow("", self.k_psource)
+        self.k_pauto_og = QCheckBox("Automatically fetch preview image (og:image) when listing a link",
+                                    checked=pg.auto_og_image)
+        form.addRow("", self.k_pauto_og)
         self._hint(form, "To list a link on the page, edit it and tick “Show on the start page”. "
                          "Everything on this page is public.")
         row = QHBoxLayout()
@@ -650,7 +655,7 @@ class SetupDialog(QDialog):
     def _page_toggled(self, *_):
         on = self.k_page.isChecked()
         for w in (self.e_ptitle, self.e_pintro, self.e_phome, self.e_phome_label, self.e_pcontact,
-                  self.k_psource, self.preview_btn):
+                  self.k_psource, self.k_pauto_og, self.preview_btn):
             w.setEnabled(on)
         self.e_ptitle.setPlaceholderText(self.collect().host or "Your site's address")
 
@@ -659,9 +664,15 @@ class SetupDialog(QDialog):
         if msg:
             QMessageBox.warning(self, "htlinks", msg)
             return
+        cfg = self.collect()
         doc = getattr(self.parent(), "doc", None)
-        html = page_mod.render(self.collect(), doc.links if doc else [])
-        path = Path(tempfile.mkdtemp(prefix="htlinks-")) / "index.html"
+        html = page_mod.render(cfg, doc.links if doc else [])
+        tmp_dir = Path(tempfile.mkdtemp(prefix="htlinks-"))
+        previews_dir = cfg.work_path / "previews"
+        if cfg.work_dir and previews_dir.is_dir():
+            shutil.copytree(previews_dir, tmp_dir / "previews", dirs_exist_ok=True)
+            html = html.replace('src="/previews/', 'src="previews/')
+        path = tmp_dir / "index.html"
         path.write_text(html, encoding="utf-8")
         webbrowser.open(path.as_uri())
 
@@ -730,6 +741,7 @@ class SetupDialog(QDialog):
         pg.home_url, pg.home_label = self.e_phome.text().strip(), self.e_phome_label.text().strip()
         pg.contact = self.e_pcontact.text().strip()
         pg.source_link = self.k_psource.isChecked()
+        pg.auto_og_image = self.k_pauto_og.isChecked()
         return cfg
 
     def test_connection(self):
@@ -889,9 +901,25 @@ class LinkDialog(QDialog):
         self.e_comment = QLineEdit(link.comment, placeholderText="Public: what visitors find behind this link")
         self.e_comment.setEnabled(link.listed)
         form.addRow("Comment", self.e_comment)
-        self.e_image = QLineEdit(link.image, placeholderText="Optional: preview image URL (https://… or /path)")
+        img_row = QWidget()
+        ih = QHBoxLayout(img_row)
+        ih.setContentsMargins(0, 0, 0, 0)
+        self.e_image = QLineEdit(link.image, placeholderText="Auto og:image, custom URL, or Screenshot")
         self.e_image.setEnabled(link.listed)
-        form.addRow("Preview image", self.e_image)
+        self.b_fetch_img = button("Fetch OG", slot=self._fetch_og_image)
+        self.b_fetch_img.setEnabled(link.listed)
+        self.b_shot_img = button("Screenshot", slot=self._capture_screenshot)
+        self.b_shot_img.setEnabled(link.listed)
+        self.b_clear_img = button("Clear", "ghost", slot=lambda: self.e_image.setText(""))
+        self.b_clear_img.setEnabled(link.listed)
+        ih.addWidget(self.e_image, 1)
+        ih.addWidget(self.b_fetch_img)
+        ih.addWidget(self.b_shot_img)
+        ih.addWidget(self.b_clear_img)
+        form.addRow("Preview image", img_row)
+        self.img_status = label("", "faint", wrap=True)
+        self.img_status.hide()
+        form.addRow("", self.img_status)
         self.k_listed.toggled.connect(self._listed_toggled)
         self.page_hint = label("The start page is switched off. Turn it on in Settings to publish it.",
                                "faint", wrap=True)
@@ -915,11 +943,73 @@ class LinkDialog(QDialog):
         self.e_target.setFocus()
 
     def _listed_toggled(self, on):
-        self.e_comment.setEnabled(on)
-        self.e_image.setEnabled(on)
+        for w in (self.e_comment, self.e_image, self.b_fetch_img, self.b_shot_img, self.b_clear_img):
+            w.setEnabled(on)
         self.page_hint.setVisible(on and not self.cfg.page.enabled)
         if on:
             self.e_comment.setFocus()
+            if self.cfg.page.auto_og_image and not self.e_image.text().strip() and self.e_target.text().strip():
+                self._fetch_og_image(silent=True)
+
+    def _fetch_og_image(self, silent: bool = False):
+        target = self.e_target.text().strip()
+        if not target:
+            if not silent:
+                self.img_status.setText("Enter a destination URL first.")
+                self.img_status.show()
+            return
+        self.img_status.setText("Looking up og:image…")
+        self.img_status.show()
+        self.b_fetch_img.setEnabled(False)
+
+        def run():
+            found = preview_mod.fetch_og_image(target)
+            def done():
+                self.b_fetch_img.setEnabled(self.k_listed.isChecked())
+                if found:
+                    if not self.e_image.text().strip() or not silent:
+                        self.e_image.setText(found)
+                    self.img_status.setText("Preview image fetched from page.")
+                elif not silent:
+                    self.img_status.setText("No og:image found. You can paste a URL or click Screenshot.")
+                else:
+                    self.img_status.hide()
+            QTimer.singleShot(0, self, done)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _capture_screenshot(self):
+        target = self.e_target.text().strip()
+        if not target:
+            self.img_status.setText("Enter a destination URL first.")
+            self.img_status.show()
+            return
+        slug = self.e_slug.text().strip().strip("/")
+        if not slug:
+            slug = random_slug(self.taken)
+            self.e_slug.setText(slug)
+        fname = preview_mod.safe_preview_filename(slug)
+        dest = self.cfg.work_path / "previews" / fname
+        self.img_status.setText("Capturing screenshot…")
+        self.img_status.show()
+        self.b_shot_img.setEnabled(False)
+
+        def run():
+            err = ""
+            try:
+                preview_mod.capture_screenshot(target, dest)
+            except Exception as exc:
+                err = str(exc)
+            def done():
+                self.b_shot_img.setEnabled(self.k_listed.isChecked())
+                if err:
+                    self.img_status.setText(err)
+                else:
+                    self.e_image.setText(f"/previews/{fname}")
+                    self.img_status.setText(f"Saved screenshot to previews/{fname} (uploaded on publish).")
+            QTimer.singleShot(0, self, done)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _preview(self):
         slug = self.e_slug.text().strip().strip("/")

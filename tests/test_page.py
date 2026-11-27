@@ -184,6 +184,50 @@ class PublishTests(unittest.TestCase):
         saved = [p for p in self.ws.backups.iterdir() if p.name.endswith("server-index.html")]
         self.assertEqual(saved[0].read_bytes(), b"<html>my own page</html>")
 
+    def test_local_preview_assets_are_uploaded_once(self):
+        uploaded: dict[str, bytes] = {}
+        ws = Workspace(
+            self.cfg,
+            self.htaccess.download,
+            self.htaccess.upload,
+            self.index.download,
+            self.index.upload,
+            upload_asset=lambda rel, data: uploaded.__setitem__(rel, data),
+        )
+        self.cfg.page.enabled = True
+        ws.previews.mkdir(parents=True, exist_ok=True)
+        (ws.previews / "shot.png").write_bytes(b"\x89PNGfake")
+        doc = ws.load()
+        doc.add(Link("shot", "https://example.org", listed=True, comment="Shot", image="/previews/shot.png"))
+        ws.save(doc)
+        self.assertTrue(ws.has_local_changes())
+        self.assertTrue(ws.push())
+        self.assertEqual(uploaded, {"previews/shot.png": b"\x89PNGfake"})
+        self.assertFalse(ws.has_local_changes())
+        # Updating the local screenshot marks changes pending and re-uploads only the asset.
+        (ws.previews / "shot.png").write_bytes(b"\x89PNGv2")
+        self.assertTrue(ws.has_local_changes())
+        self.assertTrue(ws.push())
+        self.assertEqual(uploaded["previews/shot.png"], b"\x89PNGv2")
+
+
+class PreviewHelperTests(unittest.TestCase):
+    def test_extract_og_image_priority_and_resolution(self):
+        from htlinks import preview
+
+        html = (
+            '<html><head>'
+            '<meta name="twitter:image" content="/tw.png">'
+            '<meta property="og:image" content="/img/card.png">'
+            '</head><body></body></html>'
+        )
+        self.assertEqual(preview.extract_og_image(html, "https://example.org/post/"), "https://example.org/img/card.png")
+
+        tw_only = '<meta name="twitter:image" content="https://cdn.example.org/a.jpg">'
+        self.assertEqual(preview.extract_og_image(tw_only, "https://example.org/"), "https://cdn.example.org/a.jpg")
+        self.assertIsNone(preview.extract_og_image("<html><head></head></html>", "https://example.org/"))
+        self.assertEqual(preview.safe_preview_filename("my/talk 2026"), "my-talk-2026.png")
+
 
 if __name__ == "__main__":
     unittest.main()

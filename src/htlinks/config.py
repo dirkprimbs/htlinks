@@ -86,6 +86,8 @@ class PageSettings:
     contact: str = ""
     # Footer link to the htlinks source code.
     source_link: bool = True
+    # Automatically look up og:image when listing a link without a custom image.
+    auto_og_image: bool = True
 
 
 @dataclass

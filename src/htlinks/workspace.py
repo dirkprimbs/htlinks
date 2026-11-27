@@ -65,6 +65,7 @@ class Workspace:
         upload: Callable[[bytes], None] | None = None,
         download_page: Callable[[], bytes | None] | None = None,
         upload_page: Callable[[bytes], None] | None = None,
+        upload_asset: Callable[[str, bytes], None] | None = None,
     ):
         self.cfg = cfg
         self._download = download or (lambda: ftp_mod.download(cfg.ftp, config_mod.get_password(cfg)))
@@ -73,6 +74,8 @@ class Workspace:
             lambda: ftp_mod.download(cfg.ftp, config_mod.get_password(cfg), cfg.page.file))
         self._upload_page = upload_page or (
             lambda data: ftp_mod.upload(cfg.ftp, config_mod.get_password(cfg), data, cfg.page.file))
+        self._upload_asset = upload_asset or (
+            lambda rel, data: ftp_mod.upload(cfg.ftp, config_mod.get_password(cfg), data, rel))
 
     # -- paths ---------------------------------------------------------------
     @property
@@ -86,6 +89,10 @@ class Workspace:
     @property
     def backups(self) -> Path:
         return self.root / "backups"
+
+    @property
+    def previews(self) -> Path:
+        return self.root / "previews"
 
     # -- local file ----------------------------------------------------------
     def exists(self) -> bool:
@@ -128,10 +135,10 @@ class Workspace:
         return self._state().get("at", "")
 
     def has_local_changes(self) -> bool:
-        """True if the .htaccess or the start page differs from what was last published."""
+        """True if the .htaccess, start page, or preview assets differ from what was last published."""
         if not self.exists():
             return False
-        return self.htaccess_changed() or self.page_changed()
+        return self.htaccess_changed() or self.page_changed() or bool(self.pending_assets())
 
     def htaccess_changed(self) -> bool:
         return fingerprint(self.read_bytes()) != self._state().get("synced")
@@ -142,6 +149,34 @@ class Workspace:
         except ValueError:  # a broken block; push reports it
             return False
         return page is not None and fingerprint(page) != self._state().get("page")
+
+    def local_preview_assets(self) -> dict[str, bytes]:
+        """Local files under work_dir/previews/ referenced by listed links."""
+        if not self.cfg.page.enabled or not self.exists():
+            return {}
+        try:
+            links = self.load().links
+        except ValueError:
+            return {}
+        assets: dict[str, bytes] = {}
+        previews_root = self.previews.resolve()
+        for link in page_mod.listed(links):
+            img = link.image.strip()
+            if not img.startswith("/previews/"):
+                continue
+            rel = img.lstrip("/")
+            candidate = (self.root / rel).resolve()
+            if candidate.parent == previews_root and candidate.is_file():
+                assets[rel] = candidate.read_bytes()
+        return assets
+
+    def pending_assets(self) -> dict[str, bytes]:
+        synced = self._state().get("assets") or {}
+        return {
+            rel: data
+            for rel, data in self.local_preview_assets().items()
+            if synced.get(rel) != fingerprint(data)
+        }
 
     def _backup(self, data: bytes, label: str, name: str | None = None) -> Path:
         self.backups.mkdir(parents=True, exist_ok=True)
@@ -277,13 +312,22 @@ class Workspace:
                 self._backup(remote, "server")
             self._upload(local)
         self._set_synced(local)
+        sent_assets = False
         if page is not None:
+            pending = self.pending_assets()
+            if pending:
+                synced_assets = dict(self._state().get("assets") or {})
+                for rel, data in pending.items():
+                    self._upload_asset(rel, data)
+                    synced_assets[rel] = fingerprint(data)
+                self._update_state(assets=synced_assets)
+                sent_assets = True
             if send_page:
                 if page_remote is not None:
                     self._backup(page_remote, "server", self.cfg.page.file)
                 self._upload_page(page)
             self._update_state(page=fingerprint(page))
-        return send or send_page
+        return send or send_page or sent_assets
 
 
 def diff_text(a: bytes | None, b: bytes, a_name: str, b_name: str) -> str:

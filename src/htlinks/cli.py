@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import os
+import shutil
 import sys
 import tempfile
 import webbrowser
@@ -16,6 +17,7 @@ from . import config as config_mod
 from . import ftp as ftp_mod
 from . import logstats
 from . import page as page_mod
+from . import preview as preview_mod
 from .config import Config
 from .htaccess import CODE_HELP, CODES, Link, LinkError, random_slug
 from .workspace import PageConflict, SyncConflict, Workspace, diff_text
@@ -215,6 +217,43 @@ def cmd_list(args) -> int:
     return 0
 
 
+def _resolve_image(
+    cfg: Config,
+    ws: Workspace,
+    slug: str,
+    target: str,
+    listed: bool,
+    *,
+    existing: str = "",
+    image_arg: str | None = None,
+    no_image: bool = False,
+    screenshot: bool = False,
+    fetch_image: bool = False,
+    newly_listed: bool = False,
+) -> str:
+    if not listed or no_image:
+        return ""
+    if screenshot:
+        fname = preview_mod.safe_preview_filename(slug)
+        dest = ws.previews / fname
+        try:
+            preview_mod.capture_screenshot(target, dest)
+        except RuntimeError as exc:
+            raise CLIError(str(exc)) from exc
+        print(f"Captured preview screenshot: {dest}", file=sys.stderr)
+        return f"/previews/{fname}"
+    if image_arg is not None:
+        return image_arg
+    if fetch_image or (newly_listed and not existing and cfg.page.auto_og_image):
+        found = preview_mod.fetch_og_image(target)
+        if found:
+            print(f"Found preview image: {found}", file=sys.stderr)
+            return found
+        if fetch_image:
+            print("No og:image found on target page.", file=sys.stderr)
+    return existing
+
+
 def cmd_add(args) -> int:
     cfg = _load_config(args)
     ws = Workspace(cfg)
@@ -223,9 +262,16 @@ def cmd_add(args) -> int:
         slug, url = random_slug({l.key for l in doc.links}), args.slug_or_url
     else:
         slug, url = args.slug_or_url, args.url
-    listed = args.list or args.comment is not None or args.image is not None
+    listed = args.list or args.comment is not None or args.image is not None or args.screenshot
+    image = _resolve_image(
+        cfg, ws, slug, url, listed,
+        image_arg=args.image,
+        no_image=args.no_image,
+        screenshot=args.screenshot,
+        newly_listed=listed,
+    )
     link = doc.add(Link(slug, url, args.code or cfg.default_code, args.query, args.note or "",
-                        listed, args.comment or "", args.image or ""))
+                        listed, args.comment or "", image))
     ws.save(doc)
     print(cfg.short_url(link.slug))
     _page_hint(cfg, link)
@@ -247,16 +293,28 @@ def cmd_edit(args) -> int:
     old = doc.get(args.slug)
     if old is None:
         raise CLIError(f"No link named '{args.slug}'.")
+    slug = args.rename or old.slug
+    target = args.url or old.target
+    listed_trigger = args.comment is not None or args.image is not None or args.screenshot or args.fetch_image
+    listed = (old.listed or listed_trigger) if args.list is None else args.list
+    image = _resolve_image(
+        cfg, ws, slug, target, listed,
+        existing=old.image,
+        image_arg=args.image,
+        no_image=args.no_image,
+        screenshot=args.screenshot,
+        fetch_image=args.fetch_image,
+        newly_listed=(listed and not old.listed),
+    )
     new = Link(
-        args.rename or old.slug,
-        args.url or old.target,
+        slug,
+        target,
         args.code or old.code,
         old.forward_query if args.query is None else args.query,
         old.note if args.note is None else args.note,
-        # --comment or --image alone lists the link too; --no-list takes it off the page.
-        (old.listed or args.comment is not None or args.image is not None) if args.list is None else args.list,
+        listed,
         old.comment if args.comment is None else args.comment,
-        old.image if args.image is None else args.image,
+        image,
     )
     new = doc.update(old.slug, new)
     ws.save(doc)
@@ -332,7 +390,11 @@ def cmd_page(args) -> int:
         if args.output:
             path = Path(args.output)
         else:
-            path = Path(tempfile.mkdtemp(prefix="htlinks-")) / cfg.page.file
+            tmp_dir = Path(tempfile.mkdtemp(prefix="htlinks-"))
+            path = tmp_dir / cfg.page.file
+            if ws.previews.is_dir():
+                shutil.copytree(ws.previews, tmp_dir / "previews", dirs_exist_ok=True)
+                html = html.replace('src="/previews/', 'src="previews/')
         path.write_text(html, encoding="utf-8")
         print(f"Wrote {path}")
         if args.open:
@@ -524,7 +586,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--note", help="a private note stored with the link")
     sp.add_argument("--list", action="store_true", help="show the link on the start page")
     sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
-    sp.add_argument("--image", help="preview image URL for the link on the start page (implies --list)")
+    sp.add_argument("--image", help="custom preview image URL for the link on the start page (implies --list)")
+    sp.add_argument("--no-image", action="store_true", help="do not assign or auto-fetch a preview image")
+    sp.add_argument("--screenshot", action="store_true",
+                    help="capture a screenshot of the destination page as the preview image (implies --list)")
     sp.add_argument("--push", action="store_true", help="publish right away")
 
     sp = cmd("edit", cmd_edit, "change a link")
@@ -537,7 +602,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--list", action=argparse.BooleanOptionalAction, default=None,
                     help="show the link on the start page, or take it off again")
     sp.add_argument("--comment", help="public text shown with the link on the start page (implies --list)")
-    sp.add_argument("--image", help="preview image URL for the link on the start page (implies --list)")
+    sp.add_argument("--image", help="custom preview image URL for the link on the start page (implies --list)")
+    sp.add_argument("--no-image", action="store_true", help="remove the preview image and skip auto-fetch")
+    sp.add_argument("--fetch-image", action="store_true",
+                    help="fetch the destination page's og:image as the preview image (implies --list)")
+    sp.add_argument("--screenshot", action="store_true",
+                    help="capture a screenshot of the destination page as the preview image (implies --list)")
     sp.add_argument("--push", action="store_true")
 
     sp = cmd("rm", cmd_rm, "remove links")
