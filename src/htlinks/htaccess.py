@@ -332,14 +332,41 @@ class Document:
         return moved
 
 
-def skeleton(base_url: str) -> str:
-    """A minimal, working .htaccess for a domain that only does short links."""
+def skeleton(base_url: str, aliases: list[str] | tuple[str, ...] = ()) -> str:
+    """A minimal, working .htaccess for a domain that only does short links.
+
+    With aliases (other domains pointed at the same folder), the optional
+    canonical-host rule only forces HTTPS and keeps whichever domain was asked
+    for: sending every alias to one host would stop the aliases working.
+    """
     parts = urlsplit(base_url)
     host = parts.hostname or "example.com"
-    host_re = host.replace(".", r"\.")
+    others = [h for h in (urlsplit(a if "://" in a else "https://" + a).hostname for a in aliases)
+              if h and h != host]
+    names = [host, *others]
+    host_re = "|".join(n.replace(".", r"\.") for n in names)
+    if len(names) > 1:
+        host_re = f"({host_re})"
     home = base_url if base_url.endswith("/") else base_url + "/"
+    if others:
+        canonical = f"""\
+# Optional: force HTTPS. This file also serves {", ".join(others)}; each domain
+# keeps its own name. Leave this off if your hosting panel already does it, and
+# test once over plain http:// after enabling -- if TLS ends before Apache,
+# %{{HTTPS}} is empty and this loops forever. Every domain needs a certificate.
+# RewriteCond %{{HTTPS}} !=on
+# RewriteCond %{{HTTP_HOST}} ^(www\\.)?{host_re}$ [NC]
+# RewriteRule ^ https://%2%{{REQUEST_URI}} [R=301,L]"""
+    else:
+        canonical = f"""\
+# Optional: force HTTPS and a single host name. Leave this off if your hosting
+# panel already does it, and test once over plain http:// after enabling --
+# if TLS ends before Apache, %{{HTTPS}} is empty and this loops forever.
+# RewriteCond %{{HTTPS}} !=on [OR]
+# RewriteCond %{{HTTP_HOST}} !^{host_re}$ [NC]
+# RewriteRule ^ https://{host}%{{REQUEST_URI}} [R=301,L]"""
     return f"""\
-# .htaccess for {host}, maintained with htlinks.
+# .htaccess for {" and ".join(names) if len(names) == 2 else ", ".join(names)}, maintained with htlinks.
 # Lines outside the htlinks block are yours; htlinks leaves them alone.
 
 Options -Indexes
@@ -360,12 +387,7 @@ RewriteRule (^|/)\\. - [F]
 {BEGIN_LINE}
 {END}
 
-# Optional: force HTTPS and a single host name. Leave this off if your hosting
-# panel already does it, and test once over plain http:// after enabling --
-# if TLS ends before Apache, %{{HTTPS}} is empty and this loops forever.
-# RewriteCond %{{HTTPS}} !=on [OR]
-# RewriteCond %{{HTTP_HOST}} !^{host_re}$ [NC]
-# RewriteRule ^ https://{host}%{{REQUEST_URI}} [R=301,L]
+{canonical}
 
 # Optional: send unknown short names somewhere instead of a 404.
 # RewriteCond %{{REQUEST_FILENAME}} !-f

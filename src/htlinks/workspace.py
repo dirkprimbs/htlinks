@@ -210,7 +210,7 @@ class Workspace:
         elif self.exists():
             action = "local"
         else:
-            self._write(skeleton(self.cfg.base_url).encode("utf-8"))
+            self._write(skeleton(self.cfg.base_url, self.cfg.aliases).encode("utf-8"))
             action = "skeleton"
         doc = self.load()
         return InitResult(action, doc.adoptable(), len(doc.links))

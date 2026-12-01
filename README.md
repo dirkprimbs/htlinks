@@ -116,7 +116,8 @@ Other commands:
 | `htlinks adopt` | Take over redirect rules written outside the htlinks section |
 | `htlinks page [--open] [-o FILE]` | Show the start page settings and listed links, or build the page locally for a preview |
 | `htlinks stats [SLUG] [--days N] [--bots] [--json]` | Click statistics |
-| `htlinks check [SLUG ...]` | Request each short URL and confirm it redirects to the right place |
+| `htlinks check [SLUG ...] [--host H]` | Request each short URL on every domain and confirm it redirects to the right place |
+| `htlinks url SLUG [--host H \| --all]` | Print a link's short URL, on another domain, or on all of them |
 | `htlinks config [path]` | Show the settings (password masked) or where they are stored |
 | `htlinks install-desktop` | Add the desktop app to the application menu (Linux) |
 
@@ -190,6 +191,31 @@ updates but does not delete the file on the server.
 If your `.htaccess` sends `X-Robots-Tag: noindex` for the whole site, as the
 starter file does, search engines leave the start page out as well.
 
+## Several domains, one set of links
+
+If more than one domain points at the same folder on the server, they all serve
+the same `.htaccess`, so every short link works on each of them. Tell htlinks
+about the others under *Also answers at* in Settings (or `aliases` in the
+settings file), and it treats them as one site:
+
+- The **base URL** is the address htlinks hands out: copy, `htlinks add`,
+  `htlinks url`. Right-click a link for *Copy short URL on …*, or use
+  `htlinks url SLUG --host other.example` / `--all`.
+- `htlinks check` asks every domain, and says once if a domain does not answer
+  or has no valid certificate yet.
+- **Statistics** read the log files of every domain, and `htlinks stats` shows
+  the clicks per domain next to the total.
+- The **start page** is one file served on every domain. It shows the short
+  links on the domain the visitor came in on, and says where else they work.
+  Without JavaScript it shows the base URL's.
+- A new `.htaccess` that htlinks writes for you includes the other domains in its
+  optional force-HTTPS rule, and keeps each domain's own name. A rule that sends
+  every host to the base URL would stop the other domains from working.
+
+Each domain needs its own certificate in your hosting panel. If one domain
+should have different links, give it its own folder and its own htlinks setup
+(`--config FILE`) instead.
+
 ## The working folder
 
 ```
@@ -212,6 +238,8 @@ Format, plain, `.gz` or `.bz2`; extra fields at the end of a line are fine). A
 **file pattern** picks the files that belong to this site. By default it is
 derived from the host name, so for `example.com` it is `*example[._]com*`, which
 matches both `access.example.com.log` and `access_log_example_com_2026-01-01.gz`.
+With several domains there is one pattern per domain; several patterns are
+separated by commas.
 
 A click is a `GET` to a short name that the server answered with a redirect.
 Bots, link checkers and link-preview fetchers (search engines, social networks,
@@ -245,6 +273,7 @@ Settings you might want to change by hand:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `aliases` | `[]` | Other domains serving the same links, e.g. `["https://example.net/"]` |
 | `local_file` | `.htaccess` | Name of the working copy in the working folder |
 | `keep_backups` | `30` | How many backups to keep |
 | `default_code` | `302` | Redirect type for new links |

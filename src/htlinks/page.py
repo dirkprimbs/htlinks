@@ -94,6 +94,28 @@ _SCRIPT = """\
       if ((root.getAttribute('data-theme-mode') || 'auto') === 'auto') apply('auto');
     });
   }
+  // The same file is served on every domain of the site (base URL and
+  // aliases). Show the short links on the domain the visitor came in on.
+  var hostsAttr = document.body.getAttribute('data-hosts');
+  if (hostsAttr) {
+    var hosts = hostsAttr.split(' ');
+    var primary = hosts[0];
+    var here = location.hostname.toLowerCase().replace(/^www\\./, '');
+    if (here !== primary && hosts.indexOf(here) >= 0) {
+      var from = document.body.getAttribute('data-base') || ('https://' + primary + '/');
+      var to = location.protocol + '//' + here + '/';
+      document.querySelectorAll('[href], [data-copy-url], [aria-label]').forEach(function (el) {
+        ['href', 'data-copy-url', 'aria-label'].forEach(function (name) {
+          var v = el.getAttribute(name);
+          if (v && v.indexOf(from) >= 0) el.setAttribute(name, v.split(from).join(to));
+        });
+      });
+      document.querySelectorAll('.site-host').forEach(function (el) { el.textContent = here; });
+      if (document.title === primary) document.title = here;
+      var alt = document.querySelector('.alt-hosts');
+      if (alt) alt.textContent = hosts.filter(function (h) { return h !== here; }).join(', ');
+    }
+  }
   document.addEventListener('click', function (e) {
     var copy = e.target.closest('[data-copy-url]');
     if (!copy) return;
@@ -357,7 +379,7 @@ def _render_nav_links(cfg: Config, home: str | None, home_label: str, contact: s
             if not label or not href:
                 continue
             is_current = bool(entry.get("current")) or href == "/" or (
-                cfg.host and _host(href).lower() == cfg.host.lower()
+                _host(href).lower() in cfg.hosts
             )
             attrs = ' aria-current="page"' if is_current else ""
             if entry.get("external"):
@@ -371,6 +393,23 @@ def _render_nav_links(cfg: Config, home: str | None, home_label: str, contact: s
     if not items:
         return ""
     return '<nav aria-label="Sites"><div class="nav-links">' + "".join(items) + "</div></nav>"
+
+
+def _site_host(cfg: Config) -> str:
+    """The host name as shown on the page; marked for the domain swap when the
+    site has aliases."""
+    if len(cfg.hosts) < 2:
+        return escape(cfg.host)
+    return f'<span class="site-host">{escape(cfg.host)}</span>'
+
+
+def _body_tag(cfg: Config) -> str:
+    """<body>, carrying the site's domains when there is more than one, for the
+    script that shows the links on the domain the visitor used."""
+    if len(cfg.hosts) < 2:
+        return "<body>"
+    return (f'<body data-hosts="{escape(" ".join(cfg.hosts))}" '
+            f'data-base="{escape(cfg.base_urls[0])}">')
 
 
 def render(cfg: Config, links: list[Link]) -> str:
@@ -398,7 +437,7 @@ def render(cfg: Config, links: list[Link]) -> str:
         f"<style>\n{_CSS}</style>",
         f"<script>\n{_THEME_PREPAINT}\n</script>",
         "</head>",
-        "<body>",
+        _body_tag(cfg),
         '<header class="topbar">',
         '  <div class="topbar-inner">',
         f'    <a class="brand" href="{escape(brand_href)}"><span class="brand-dot" aria-hidden="true"></span>{escape(brand_label)}</a>',
@@ -417,8 +456,8 @@ def render(cfg: Config, links: list[Link]) -> str:
         '    <div class="masthead-copy">',
     ]
     if site:
-        out.append(f'      <p class="eyebrow">{escape(site)}</p>')
-    out.append(f"      <h1>{escape(title)}</h1>")
+        out.append(f'      <p class="eyebrow">{_site_host(cfg)}</p>')
+    out.append(f"      <h1>{_site_host(cfg) if title == site else escape(title)}</h1>")
     if p.intro.strip():
         out.append(f'      <p class="intro">{escape(p.intro.strip())}</p>')
     out.append("    </div>")
@@ -427,6 +466,9 @@ def render(cfg: Config, links: list[Link]) -> str:
     if shown:
         count_label = f"{len(shown)} short link" + ("" if len(shown) == 1 else "s")
         meta_items.append(f'<span class="stat-pill">{escape(count_label)}</span>')
+    if len(cfg.hosts) > 1:
+        meta_items.append('<span class="stat-pill">Also at <span class="alt-hosts">'
+                          f'{escape(", ".join(cfg.hosts[1:]))}</span></span>')
     if home and not p.nav_links:
         meta_items.append(f'<a class="home-pill" href="{escape(home)}">{escape(home_label)} {_ICON_EXTERNAL}</a>')
     if meta_items:
@@ -454,7 +496,7 @@ def render(cfg: Config, links: list[Link]) -> str:
             card.append('      <div class="card-body">')
             card.append(
                 '        <div class="card-meta">'
-                f'<span class="short"><a href="{escape(short_href)}">{escape(site)}/<b>{escape(link.slug)}</b></a></span>'
+                f'<span class="short"><a href="{escape(short_href)}">{_site_host(cfg)}/<b>{escape(link.slug)}</b></a></span>'
                 f'<span class="dest">→ {escape(_host(link.target))}</span>'
                 "</div>"
             )

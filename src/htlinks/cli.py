@@ -102,6 +102,11 @@ def cmd_setup(args) -> int:
         if cfg.base_url.startswith(("http://", "https://")) and cfg.host:
             break
         print("  Please enter a full URL starting with https://")
+    aliases = _ask("  Other domains serving the same links, separated by commas ('-' for none)",
+                   ", ".join(cfg.aliases))
+    if aliases.strip() == "-":
+        aliases = ""
+    cfg.aliases = [a for a in (config_mod.normalize_base_url(x) for x in config_mod.parse_aliases(aliases)) if a]
     cfg.work_dir = _ask("  Local working folder", cfg.work_dir or str(Path.home() / "htlinks" / cfg.host), True)
 
     print("\n2/4  FTP access to the server")
@@ -146,8 +151,11 @@ def cmd_setup(args) -> int:
     print("\n3/4  Statistics (optional)")
     cfg.logs.dir = _ask("  Folder with Apache access logs (Enter to skip)", cfg.logs.dir)
     if cfg.logs.dir:
-        cfg.logs.pattern = _ask("  File name pattern", cfg.log_pattern)
-        n = len(logstats.log_files(cfg.logs.dir, cfg.log_pattern))
+        auto = ", ".join(config_mod.default_log_pattern(h) for h in cfg.hosts)
+        answer = _ask("  File name patterns, separated by commas", cfg.log_pattern)
+        # Keep the derived default implicit, so it follows later domain changes.
+        cfg.logs.pattern = "" if answer == auto else answer
+        n = len(logstats.log_files(cfg.logs.dir, cfg.log_patterns))
         print(f"  {n} matching log file(s) found.")
 
     print("\n4/4  Start page (optional)")
@@ -206,7 +214,8 @@ def cmd_list(args) -> int:
     cfg = _load_config(args)
     doc = Workspace(cfg).load()
     if args.json:
-        print(json.dumps([{**vars(l), "short_url": cfg.short_url(l.slug)} for l in doc.links], indent=2))
+        print(json.dumps([{**vars(l), "short_url": cfg.short_url(l.slug),
+                           "short_urls": cfg.short_urls(l.slug)} for l in doc.links], indent=2))
         return 0
     if not doc.links:
         print("No links yet. Add one with: htlinks add <slug> <url>")
@@ -419,6 +428,8 @@ def cmd_status(args) -> int:
     cfg = _load_config(args)
     ws = Workspace(cfg)
     print(f"Site:      {cfg.base_url}")
+    if cfg.base_urls[1:]:
+        print(f"Also at:   {', '.join(cfg.base_urls[1:])}")
     print(f"File:      {ws.file}")
     print(f"Server:    {cfg.ftp.user}@{cfg.ftp.host}:{cfg.ftp.remote_dir.rstrip('/')}/{cfg.ftp.remote_file}")
     if not ws.exists():
@@ -454,13 +465,15 @@ def cmd_stats(args) -> int:
     cfg = _load_config(args)
     if not cfg.logs.dir:
         raise CLIError("No log folder configured. Set one with 'htlinks setup' or in the app.")
-    files = logstats.log_files(cfg.logs.dir, cfg.log_pattern)
+    files = logstats.log_files(cfg.logs.dir, cfg.log_patterns)
     if not files:
         raise CLIError(f"No files matching '{cfg.log_pattern}' in {cfg.logs.dir}.")
     doc = Workspace(cfg).load()
     slugs = [l.slug for l in doc.links]
     include_bots = args.bots or not cfg.logs.exclude_bots
-    report = logstats.collect(files, slugs, logstats.since_days(args.days), include_bots)
+    multi = len(cfg.hosts) > 1
+    hosts = logstats.files_by_host(cfg.logs.dir, cfg.hosts) if multi else None
+    report = logstats.collect(files, slugs, logstats.since_days(args.days), include_bots, hosts)
 
     if args.json:
         out = {
@@ -471,6 +484,7 @@ def cmd_stats(args) -> int:
                 "last": s.last and s.last.isoformat(),
                 "referrers": dict(s.referrers.most_common(10)),
                 "by_day": {d.isoformat(): n for d, n in sorted(s.by_day.items())},
+                **({"by_host": {h: s.by_host.get(h, 0) for h in cfg.hosts}} if multi else {}),
             } for s in report.ranked() if not args.slug or s.slug.lower() == args.slug.lower()],
         }
         print(json.dumps(out, indent=2))
@@ -483,6 +497,8 @@ def cmd_stats(args) -> int:
         if st is None:
             raise CLIError(f"No link named '{args.slug}'.")
         print(f"\n{cfg.short_url(st.slug)}: {st.clicks} clicks, ~{st.unique} visitors, {st.bots} bot requests")
+        if multi:
+            print("  " + ",  ".join(f"{h}: {st.by_host.get(h, 0)}" for h in cfg.hosts))
         if st.referrers:
             print("\nReferrers")
             print(_table([[r, n] for r, n in st.referrers.most_common(15)], ["from", "clicks"]))
@@ -492,30 +508,62 @@ def cmd_stats(args) -> int:
             for d, n in sorted(st.by_day.items()):
                 print(f"  {d}  {n:>5}  {'#' * max(1, round(40 * n / peak))}")
         return 0
-    rows = [[s.slug, s.clicks, s.unique, s.bots, f"{s.last:%Y-%m-%d %H:%M}" if s.last else "-"]
+    host_cols = cfg.hosts if multi else []
+    rows = [[s.slug, s.clicks, *(s.by_host.get(h, 0) for h in host_cols), s.unique, s.bots,
+             f"{s.last:%Y-%m-%d %H:%M}" if s.last else "-"]
             for s in report.ranked()]
     print()
-    print(_table(rows, ["slug", "clicks", "visitors", "bots", "last click"]))
+    print(_table(rows, ["slug", "clicks", *host_cols, "visitors", "bots", "last click"]))
     if report.not_found and args.misses:
         print("\nMost requested unknown paths (404)")
         print(_table([[p, n] for p, n in report.not_found.most_common(10)], ["path", "hits"]))
     return 0
 
 
+def _pick_hosts(cfg: Config, host: str | None) -> list[str]:
+    if not host:
+        return cfg.hosts
+    want = host.lower().strip()
+    if want not in cfg.hosts:
+        raise CLIError(f"'{host}' is not one of this site's domains: {', '.join(cfg.hosts)}")
+    return [want]
+
+
 def cmd_check(args) -> int:
-    from .check import check
+    from .check import check, check_host
 
     cfg = _load_config(args)
     doc = Workspace(cfg).load()
     links = [doc.get(s) for s in args.slugs] if args.slugs else doc.links
     if None in links:
         raise CLIError("Unknown slug: " + ", ".join(s for s, l in zip(args.slugs, links) if l is None))
+    hosts = _pick_hosts(cfg, args.host)
     failed = 0
-    for link in links:
-        res = check(cfg.short_url(link.slug), link)
-        failed += not res.ok
-        print(f"{'ok  ' if res.ok else 'FAIL'}  {link.slug:<20} {res.message}")
+    for host in hosts:
+        if len(hosts) > 1:
+            print(f"{host}")
+        problem = check_host(cfg.short_url("", host))
+        if problem:
+            failed += len(links)
+            print(f"FAIL  {host}: {problem}; skipped {len(links)} link{'s' if len(links) != 1 else ''}")
+            continue
+        for link in links:
+            res = check(cfg.short_url(link.slug, host), link)
+            failed += not res.ok
+            print(f"{'ok  ' if res.ok else 'FAIL'}  {link.slug:<20} {res.message}")
     return 1 if failed else 0
+
+
+def cmd_url(args) -> int:
+    cfg = _load_config(args)
+    doc = Workspace(cfg).load()
+    link = doc.get(args.slug)
+    if link is None:
+        raise CLIError(f"No link named '{args.slug}'.")
+    hosts = _pick_hosts(cfg, args.host) if args.host or args.all else [cfg.host]
+    for host in hosts:
+        print(cfg.short_url(link.slug, host))
+    return 0
 
 
 def cmd_config(args) -> int:
@@ -639,8 +687,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--misses", action="store_true", help="also list the most requested unknown paths")
     sp.add_argument("--json", action="store_true")
 
-    sp = cmd("check", cmd_check, "request each short URL and verify the redirect")
+    sp = cmd("check", cmd_check, "request each short URL on every domain and verify the redirect")
     sp.add_argument("slugs", nargs="*", metavar="SLUG")
+    sp.add_argument("--host", help="check only this domain (base URL or one of the aliases)")
+
+    sp = cmd("url", cmd_url, "print a link's short URL")
+    sp.add_argument("slug")
+    sp.add_argument("--host", help="on this domain instead of the base URL's")
+    sp.add_argument("--all", action="store_true", help="on every domain, base URL first")
 
     sp = cmd("config", cmd_config, "show the settings, or where they are stored")
     sp.add_argument("action", nargs="?", choices=["show", "path"], default="show")

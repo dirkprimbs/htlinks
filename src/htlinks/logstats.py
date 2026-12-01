@@ -64,11 +64,27 @@ def _open(path: Path):
     return path.open("rt", encoding="utf-8", errors="replace")
 
 
-def log_files(folder: str | Path, pattern: str) -> list[Path]:
+def log_files(folder: str | Path, pattern: str | Iterable[str]) -> list[Path]:
+    """Files in folder matching the pattern, or any of several patterns."""
     root = Path(folder).expanduser()
     if not root.is_dir():
         return []
-    return sorted(p for p in root.glob(pattern) if p.is_file())
+    patterns = [pattern] if isinstance(pattern, str) else list(pattern)
+    found: set[Path] = set()
+    for pat in patterns:
+        found.update(p for p in root.glob(pat) if p.is_file())
+    return sorted(found)
+
+
+def files_by_host(folder: str | Path, hosts: Iterable[str]) -> dict[Path, str]:
+    """Which host each log file belongs to, judged by the host name in its file
+    name (the hosting panel's per-domain logs). Files naming none are left out."""
+    out: dict[Path, str] = {}
+    for host in hosts:
+        pattern = "*" + host.replace(".", "[._]") + "*"
+        for path in log_files(folder, pattern):
+            out.setdefault(path, host)
+    return out
 
 
 @dataclass
@@ -81,6 +97,8 @@ class SlugStats:
     last: datetime | None = None
     by_day: Counter = field(default_factory=Counter)
     referrers: Counter = field(default_factory=Counter)
+    # Clicks per domain, when the logs could be told apart (see files_by_host).
+    by_host: Counter = field(default_factory=Counter)
 
     @property
     def unique(self) -> int:
@@ -105,10 +123,11 @@ class Report:
         return sum(s.clicks for s in self.stats.values())
 
 
-def _lines(files: Iterable[Path]) -> Iterator[str]:
+def _lines(files: Iterable[Path]) -> Iterator[tuple[Path, str]]:
     for path in files:
         with _open(path) as fh:
-            yield from fh
+            for line in fh:
+                yield path, line
 
 
 def collect(
@@ -116,7 +135,10 @@ def collect(
     slugs: Iterable[str],
     since: datetime | None = None,
     include_bots: bool = False,
+    hosts: dict[Path, str] | None = None,
 ) -> Report:
+    """Count clicks. hosts maps a log file to the domain it was written for,
+    which fills SlugStats.by_host; files missing from it count without one."""
     files = list(files)
     if since is not None:
         # A file last written before the window opened cannot hold hits in it.
@@ -124,7 +146,8 @@ def collect(
         files = [f for f in files if f.stat().st_mtime >= cutoff]
     keys = {s.lower(): s for s in slugs}
     report = Report({s: SlugStats(s) for s in keys.values()}, files=len(files))
-    for line in _lines(files):
+    hosts = hosts or {}
+    for path_, line in _lines(files):
         report.lines += 1
         m = LINE_RE.match(line)
         if not m:
@@ -161,6 +184,8 @@ def collect(
         # rough, privacy-friendly visitor count.
         st.visitors.add(hashlib.sha1(f"{m['ip']}|{ua}|{when.date()}".encode()).hexdigest())
         st.by_day[when.date()] += 1
+        if path_ in hosts:
+            st.by_host[hosts[path_]] += 1
         if st.first is None or when < st.first:
             st.first = when
         if st.last is None or when > st.last:

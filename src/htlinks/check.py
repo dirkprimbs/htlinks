@@ -44,3 +44,22 @@ def check(short_url: str, link: Link, timeout: int = 15) -> CheckResult:
         return CheckResult(link.slug, False, status, location,
                            f"redirects to {location or '(nothing)'}")
     return CheckResult(link.slug, True, status, location, "ok")
+
+
+def check_host(base_url: str, timeout: int = 15) -> str | None:
+    """Whether the domain answers at all (and, over https, with a valid
+    certificate). None when it does, else the reason. Any HTTP status counts
+    as an answer: the bare domain may well be a 403 without a start page."""
+    req = urllib.request.Request(base_url, method="GET",
+                                 headers={"User-Agent": f"htlinks-check/{__version__}"})
+    try:
+        with _opener.open(req, timeout=timeout):
+            return None
+    except urllib.error.HTTPError:
+        return None
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        text = str(reason)
+        if "CERTIFICATE_VERIFY_FAILED" in text or "certificate" in text.lower():
+            return f"no valid certificate for this domain ({text})"
+        return f"does not answer ({text})"

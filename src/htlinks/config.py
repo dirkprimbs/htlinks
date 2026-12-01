@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -60,8 +61,9 @@ class FTPSettings:
 class LogSettings:
     # Local folder with Apache access logs (plain or .gz). Empty = no stats.
     dir: str = ""
-    # Glob for the files that belong to this site. Empty = derive from the
-    # host name in base_url (dots match "." or "_").
+    # Glob for the files that belong to this site; several may be given,
+    # separated by commas. Empty = derive one from each host name in base_url
+    # and aliases (dots match "." or "_").
     pattern: str = ""
     exclude_bots: bool = True
 
@@ -93,6 +95,10 @@ class PageSettings:
 @dataclass
 class Config:
     base_url: str = ""
+    # Other addresses that serve the same .htaccess (another domain pointed at
+    # the same folder), e.g. ["https://example.net/"]. Every link works on all
+    # of them; base_url is the one htlinks hands out by default.
+    aliases: list[str] = field(default_factory=list)
     work_dir: str = ""
     local_file: str = ".htaccess"
     default_code: int = 302
@@ -111,18 +117,49 @@ class Config:
         return urlsplit(self.base_url).hostname or ""
 
     @property
+    def base_urls(self) -> list[str]:
+        """base_url first, then each alias; one per host name, all ending in '/'."""
+        scheme = urlsplit(self.base_url).scheme or "https"
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in [self.base_url, *self.aliases]:
+            url = normalize_base_url(raw, scheme)
+            host = urlsplit(url).hostname if url else None
+            if host and host not in seen:
+                seen.add(host)
+                out.append(url)
+        return out
+
+    @property
+    def hosts(self) -> list[str]:
+        """Every host name the links answer on, base_url's first."""
+        return [urlsplit(u).hostname or "" for u in self.base_urls]
+
+    @property
     def work_path(self) -> Path:
         return Path(self.work_dir).expanduser()
 
     @property
-    def log_pattern(self) -> str:
-        if self.logs.pattern:
-            return self.logs.pattern
-        return default_log_pattern(self.host)
+    def log_patterns(self) -> list[str]:
+        if self.logs.pattern.strip():
+            return split_patterns(self.logs.pattern)
+        return [default_log_pattern(h) for h in self.hosts] or ["*"]
 
-    def short_url(self, slug: str) -> str:
+    @property
+    def log_pattern(self) -> str:
+        """The patterns as one line, as shown and edited in settings."""
+        return ", ".join(self.log_patterns)
+
+    def short_url(self, slug: str, host: str | None = None) -> str:
+        """The short URL on base_url, or on the given host if it is one of the aliases."""
         base = self.base_url if self.base_url.endswith("/") else self.base_url + "/"
+        if host:
+            want = host.lower().strip()
+            base = next((u for u in self.base_urls if urlsplit(u).hostname == want), base)
         return base + slug
+
+    def short_urls(self, slug: str) -> list[str]:
+        return [u + slug for u in self.base_urls] or [self.short_url(slug)]
 
     def is_complete(self) -> bool:
         return bool(self.base_url and self.work_dir and self.ftp.host and self.ftp.user)
@@ -143,6 +180,30 @@ class Config:
         cfg.logs = build(LogSettings, data.get("logs"))
         cfg.page = build(PageSettings, data.get("page"))
         return cfg
+
+
+def normalize_base_url(raw: str, scheme: str = "https") -> str:
+    """'example.net' or 'https://Example.net' -> 'https://example.net/'. Empty if unusable."""
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = f"{scheme}://{raw}"
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    path = parts.path if parts.path.endswith("/") else parts.path + "/"
+    netloc = parts.hostname + (f":{parts.port}" if parts.port else "")
+    return f"{parts.scheme}://{netloc}{path}"
+
+
+def parse_aliases(text: str) -> list[str]:
+    """Aliases as typed in a settings field: separated by commas, spaces or new lines."""
+    return [a for a in re.split(r"[\s,]+", text or "") if a]
+
+
+def split_patterns(text: str) -> list[str]:
+    return [p.strip() for p in (text or "").split(",") if p.strip()]
 
 
 def default_log_pattern(host: str) -> str:

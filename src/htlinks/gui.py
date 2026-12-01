@@ -281,6 +281,11 @@ def divider() -> QFrame:
     return f
 
 
+def _auto_patterns(cfg: Config) -> str:
+    """The log file patterns derived from the site's domains, as one line."""
+    return ", ".join(config_mod.default_log_pattern(h) for h in cfg.hosts) or "*"
+
+
 def breakable(text: str) -> str:
     """Let long URLs wrap in a QLabel by offering break points after / ? & =."""
     out = text
@@ -506,8 +511,12 @@ class SetupDialog(QDialog):
             "keeps its working copy of .htaccess and backups.")
         self.e_base = QLineEdit(c.base_url, placeholderText="https://example.com/")
         form.addRow("Base URL", self.e_base)
-        self.base_preview = label("", "faint")
+        self.e_alias = QLineEdit(", ".join(c.aliases), placeholderText="Optional: example.net, another.example")
+        form.addRow("Also answers at", self.e_alias)
+        self.base_preview = label("", "faint", wrap=True)
         form.addRow("", self.base_preview)
+        self._hint(form, "Other domains pointed at the same folder on the server. Every link works on all "
+                         "of them; htlinks copies the base URL's address unless you pick another.")
         self.e_work = QLineEdit(c.work_dir, placeholderText="Folder for the working copy")
         form.addRow("Working folder", self._with_browse(self.e_work, "Working folder"))
         self.c_code = QComboBox()
@@ -526,6 +535,7 @@ class SetupDialog(QDialog):
         self._hint(form, "Untick to upload right away when you press Publish. htlinks still stops "
                          "if the file on the server was changed elsewhere.")
         self.e_base.textChanged.connect(self._base_changed)
+        self.e_alias.textChanged.connect(self._base_changed)
         return page
 
     def _page_server(self):
@@ -601,7 +611,8 @@ class SetupDialog(QDialog):
         self._pattern_auto = not lg.pattern
         self.e_pattern.textEdited.connect(lambda _: setattr(self, "_pattern_auto", False))
         form.addRow("File pattern", self.e_pattern)
-        self._hint(form, "Which files in the folder belong to this site; * matches anything.")
+        self._hint(form, "Which files in the folder belong to this site; * matches anything. "
+                         "Separate several patterns with commas, e.g. one per domain.")
         self.k_bots = QCheckBox("Leave out bots and link-preview fetchers", checked=lg.exclude_bots)
         form.addRow("", self.k_bots)
         self.log_banner = QLabel(objectName="banner", wordWrap=True)
@@ -686,13 +697,16 @@ class SetupDialog(QDialog):
     # -- behaviour -----------------------------------------------------------
     def _base_changed(self, *_):
         cfg = self.collect()
-        self.base_preview.setText(f"Short links will look like {cfg.short_url('name')}" if cfg.host else "")
+        others = cfg.short_urls("name")[1:]
+        self.base_preview.setText(
+            (f"Short links will look like {cfg.short_url('name')}"
+             + (f", and work at {', '.join(others)} too" if others else "")) if cfg.host else "")
         if not cfg.host:
             return
         if self.first_run and not self.e_work.isModified():
             self.e_work.setText(str(Path.home() / "htlinks" / cfg.host))
         if self._pattern_auto:
-            self.e_pattern.setText(config_mod.default_log_pattern(cfg.host))
+            self.e_pattern.setText(_auto_patterns(cfg))
         self.e_ptitle.setPlaceholderText(cfg.host)
 
     def _count_logs(self, *_):
@@ -707,7 +721,8 @@ class SetupDialog(QDialog):
             repolish(self.log_banner, kind="error")
             self.log_banner.setText("That folder does not exist.")
         else:
-            n = len(logstats.log_files(folder, self.e_pattern.text().strip() or "*"))
+            patterns = config_mod.split_patterns(self.e_pattern.text()) or ["*"]
+            n = len(logstats.log_files(folder, patterns))
             repolish(self.log_banner, kind="ok" if n else "warn")
             self.log_banner.setText(f"{n} matching log file{'s' if n != 1 else ''} found." if n else
                                     "No files match this pattern yet.")
@@ -716,6 +731,9 @@ class SetupDialog(QDialog):
     def collect(self) -> Config:
         cfg = copy.deepcopy(self.base)
         cfg.base_url = self.e_base.text().strip()
+        scheme = "http" if cfg.base_url.startswith("http://") else "https"
+        cfg.aliases = [a for a in (config_mod.normalize_base_url(x, scheme)
+                                   for x in config_mod.parse_aliases(self.e_alias.text())) if a]
         cfg.work_dir = self.e_work.text().strip()
         cfg.default_code = self.c_code.currentData()
         cfg.appearance = self.c_look.currentData()
@@ -731,7 +749,7 @@ class SetupDialog(QDialog):
         if self.k_logs.isChecked() and self.e_logs.text().strip():
             cfg.logs.dir = self.e_logs.text().strip()
             pattern = self.e_pattern.text().strip()
-            cfg.logs.pattern = "" if pattern == config_mod.default_log_pattern(cfg.host) else pattern
+            cfg.logs.pattern = "" if pattern == _auto_patterns(cfg) else pattern
         else:
             cfg.logs.dir = ""
         cfg.logs.exclude_bots = self.k_bots.isChecked()
@@ -1455,7 +1473,7 @@ class DetailPanel(QFrame):
         if link is None:
             return
         self.slug.setText(link.slug)
-        self.short.setText(cfg.short_url(link.slug))
+        self.short.setText("\n".join(cfg.short_urls(link.slug)))
         t = link.target
         self.target.setText(f'<a href="{t}" style="color:{self.theme["accent"]}; text-decoration:none">'
                             f'{breakable(t).replace("&", "&amp;")}</a>')
@@ -1638,10 +1656,10 @@ class MainWindow(QMainWindow):
         self._apply_cfg()
 
     def _apply_cfg(self):
-        self.title.setText(self.cfg.host)
+        self.title.setText(" + ".join(self.cfg.hosts) or self.cfg.host)
         self.seg.setVisible(bool(self.cfg.logs.dir))
         self.table.setColumnHidden(COL_CLICKS, not self.cfg.logs.dir)
-        self.setWindowTitle(f"htlinks – {self.cfg.host}")
+        self.setWindowTitle(f"htlinks – {' + '.join(self.cfg.hosts) or self.cfg.host}")
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1745,7 +1763,7 @@ class MainWindow(QMainWindow):
         cfg, slugs, period = self.cfg, [l.slug for l in self.doc.links], self.period
 
         def work():
-            files = logstats.log_files(cfg.logs.dir, cfg.log_pattern)
+            files = logstats.log_files(cfg.logs.dir, cfg.log_patterns)
             return logstats.collect(files, slugs, logstats.since_days(period), not cfg.logs.exclude_bots)
 
         def done(report):
@@ -1812,6 +1830,8 @@ class MainWindow(QMainWindow):
             return
         m = QMenu(self)
         m.addAction("Copy short URL", self.copy_url)
+        for host in self.cfg.hosts[1:]:
+            m.addAction(f"Copy short URL on {host}", lambda h=host: self.copy_url_on(h))
         m.addAction("Open short URL", lambda: webbrowser.open(self.cfg.short_url(link.slug)))
         m.addAction("Open destination", lambda: webbrowser.open(link.target))
         m.addSeparator()
@@ -1888,13 +1908,17 @@ class MainWindow(QMainWindow):
         self._commit(change)
         self.load()
 
-    def copy_url(self):
+    def copy_url(self, *_):
+        # Also a signal slot: Qt may pass a "checked" flag, so no host argument here.
         if self.search.hasFocus():
             self.search.copy()
             return
+        self.copy_url_on(None)
+
+    def copy_url_on(self, host: str | None):
         link = self._selected()
         if link:
-            url = self.cfg.short_url(link.slug)
+            url = self.cfg.short_url(link.slug, host)
             QGuiApplication.clipboard().setText(url)
             self.toast.show_message(f"Copied {url}")
 
