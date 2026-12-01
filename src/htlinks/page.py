@@ -219,7 +219,7 @@ h1 {
 .intro { margin: 0; font-size: 17px; color: var(--text-muted); line-height: 1.55; }
 .masthead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .stat-pill {
-  display: inline-flex; align-items: center; padding: 6px 12px; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 0.3em; padding: 6px 12px; border-radius: 999px;
   background: var(--bg); border: 1px solid var(--border); font-size: 13px; font-weight: 700; color: var(--text-main);
 }
 .home-pill {
@@ -467,6 +467,8 @@ def render(cfg: Config, links: list[Link]) -> str:
         count_label = f"{len(shown)} short link" + ("" if len(shown) == 1 else "s")
         meta_items.append(f'<span class="stat-pill">{escape(count_label)}</span>')
     if len(cfg.hosts) > 1:
+        # The pill is a flex box, which drops the space before the inner span; the
+        # gap in .stat-pill keeps the words apart.
         meta_items.append('<span class="stat-pill">Also at <span class="alt-hosts">'
                           f'{escape(", ".join(cfg.hosts[1:]))}</span></span>')
     if home and not p.nav_links:
