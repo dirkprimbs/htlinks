@@ -90,7 +90,8 @@ class PageTests(unittest.TestCase):
         html = self.render(Config(base_url="https://have-a-look.at/", aliases=["302co.de"]))
         self.assertIn('<body data-hosts="have-a-look.at 302co.de" data-base="https://have-a-look.at/">', html)
         self.assertIn('<span class="site-host">have-a-look.at</span>/<b>talk</b>', html)
-        self.assertIn('Also at <span class="alt-hosts">302co.de</span>', html)
+        self.assertIn('Also at <span class="alt-hosts"><a href="https://302co.de/" '
+                      'title="Show the links on 302co.de">302co.de</a></span>', html)
         # The nav entry for an alias counts as the current site.
         self.assertIn('href="https://302co.de/" aria-current="page"', html)
         self.assertIn('data-copy-url="https://have-a-look.at/talk"', html)

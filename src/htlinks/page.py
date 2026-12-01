@@ -113,7 +113,19 @@ _SCRIPT = """\
       document.querySelectorAll('.site-host').forEach(function (el) { el.textContent = here; });
       if (document.title === primary) document.title = here;
       var alt = document.querySelector('.alt-hosts');
-      if (alt) alt.textContent = hosts.filter(function (h) { return h !== here; }).join(', ');
+      if (alt) {
+        // Links to the start page on each other domain, so visitors can pick
+        // which address the copy buttons hand out.
+        alt.textContent = '';
+        hosts.filter(function (h) { return h !== here; }).forEach(function (h, i) {
+          if (i) alt.appendChild(document.createTextNode(', '));
+          var a = document.createElement('a');
+          a.href = location.protocol + '//' + h + '/';
+          a.textContent = h;
+          a.title = 'Show the links on ' + h;
+          alt.appendChild(a);
+        });
+      }
     }
   }
   document.addEventListener('click', function (e) {
@@ -469,8 +481,13 @@ def render(cfg: Config, links: list[Link]) -> str:
     if len(cfg.hosts) > 1:
         # The pill is a flex box, which drops the space before the inner span; the
         # gap in .stat-pill keeps the words apart.
-        meta_items.append('<span class="stat-pill">Also at <span class="alt-hosts">'
-                          f'{escape(", ".join(cfg.hosts[1:]))}</span></span>')
+        # Each other domain links to the start page there, whose copy buttons
+        # then hand out that domain's short URLs.
+        alt_links = ", ".join(
+            f'<a href="{escape(url)}" title="Show the links on {escape(host)}">{escape(host)}</a>'
+            for host, url in zip(cfg.hosts[1:], cfg.base_urls[1:])
+        )
+        meta_items.append(f'<span class="stat-pill">Also at <span class="alt-hosts">{alt_links}</span></span>')
     if home and not p.nav_links:
         meta_items.append(f'<a class="home-pill" href="{escape(home)}">{escape(home_label)} {_ICON_EXTERNAL}</a>')
     if meta_items:
