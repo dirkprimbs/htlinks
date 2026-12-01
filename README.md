@@ -196,18 +196,21 @@ starter file does, search engines leave the start page out as well.
 If more than one domain points at the same folder on the server, they all serve
 the same `.htaccess`, so every short link works on each of them. Tell htlinks
 about the others under *Also answers at* in Settings (or `aliases` in the
-settings file), and it treats them as one site:
+settings file; up to three), and it treats them as one site:
 
-- The **base URL** is the address htlinks hands out: copy, `htlinks add`,
-  `htlinks url`. Right-click a link for *Copy short URL on …*, or use
+- The **base URL** is the address htlinks hands out by default. In the app, a
+  row of domain buttons above the link list picks the domain that copying,
+  *Open short URL* and the details panel use; right-click a link for
+  *Copy short URL on …* the other domains. On the command line:
   `htlinks url SLUG --host other.example` / `--all`.
 - `htlinks check` asks every domain, and says once if a domain does not answer
   or has no valid certificate yet.
 - **Statistics** read the log files of every domain, and `htlinks stats` shows
   the clicks per domain next to the total.
 - The **start page** is one file served on every domain. It shows the short
-  links on the domain the visitor came in on, and says where else they work.
-  Without JavaScript it shows the base URL's.
+  links on the domain the visitor came in on, and its "Also at" line links to
+  the page on each other domain, so visitors can pick which address the copy
+  buttons hand out. Without JavaScript it shows the base URL's links.
 - A new `.htaccess` that htlinks writes for you includes the other domains in its
   optional force-HTTPS rule, and keeps each domain's own name. A rule that sends
   every host to the base URL would stop the other domains from working.
@@ -273,7 +276,7 @@ Settings you might want to change by hand:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `aliases` | `[]` | Other domains serving the same links, e.g. `["https://example.net/"]` |
+| `aliases` | `[]` | Up to three other domains serving the same links, e.g. `["https://example.net/"]` |
 | `local_file` | `.htaccess` | Name of the working copy in the working folder |
 | `keep_backups` | `30` | How many backups to keep |
 | `default_code` | `302` | Redirect type for new links |

@@ -102,11 +102,15 @@ def cmd_setup(args) -> int:
         if cfg.base_url.startswith(("http://", "https://")) and cfg.host:
             break
         print("  Please enter a full URL starting with https://")
-    aliases = _ask("  Other domains serving the same links, separated by commas ('-' for none)",
-                   ", ".join(cfg.aliases))
-    if aliases.strip() == "-":
-        aliases = ""
-    cfg.aliases = [a for a in (config_mod.normalize_base_url(x) for x in config_mod.parse_aliases(aliases)) if a]
+    while True:
+        aliases = _ask(f"  Other domains serving the same links, up to {config_mod.MAX_ALIASES}, "
+                       "separated by commas ('-' for none)", ", ".join(cfg.aliases))
+        if aliases.strip() == "-":
+            aliases = ""
+        cfg.aliases = [a for a in (config_mod.normalize_base_url(x) for x in config_mod.parse_aliases(aliases)) if a]
+        if len(cfg.aliases) <= config_mod.MAX_ALIASES:
+            break
+        print(f"  At most {config_mod.MAX_ALIASES} other domains, please.")
     cfg.work_dir = _ask("  Local working folder", cfg.work_dir or str(Path.home() / "htlinks" / cfg.host), True)
 
     print("\n2/4  FTP access to the server")

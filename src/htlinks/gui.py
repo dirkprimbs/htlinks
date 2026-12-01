@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QObject, QPointF, QRectF,
                             QSortFilterProxyModel, Qt, QTimer, Signal)
-from PySide6.QtGui import (QAction, QColor, QIcon, QFont, QFontDatabase, QGuiApplication, QKeySequence,
+from PySide6.QtGui import (QAction, QColor, QIcon, QFont, QFontDatabase, QFontMetrics, QGuiApplication,
+                           QKeySequence,
                            QIntValidator, QPainter, QPainterPath, QPalette, QSyntaxHighlighter, QTextCharFormat)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
@@ -515,8 +516,8 @@ class SetupDialog(QDialog):
         form.addRow("Also answers at", self.e_alias)
         self.base_preview = label("", "faint", wrap=True)
         form.addRow("", self.base_preview)
-        self._hint(form, "Other domains pointed at the same folder on the server. Every link works on all "
-                         "of them; htlinks copies the base URL's address unless you pick another.")
+        self._hint(form, f"Up to {config_mod.MAX_ALIASES} other domains pointed at the same folder on the "
+                         "server. Every link works on all of them; pick the one to copy in the main window.")
         self.e_work = QLineEdit(c.work_dir, placeholderText="Folder for the working copy")
         form.addRow("Working folder", self._with_browse(self.e_work, "Working folder"))
         self.c_code = QComboBox()
@@ -796,6 +797,8 @@ class SetupDialog(QDialog):
                 return "Enter the full base URL, starting with https://"
             if not cfg.work_dir:
                 return "Choose a working folder."
+            if len(cfg.aliases) > config_mod.MAX_ALIASES:
+                return f"At most {config_mod.MAX_ALIASES} other domains."
         if i == 1 and not (cfg.ftp.host and cfg.ftp.user):
             return "Host and user are needed."
         if i == 2 and self.k_logs.isChecked() and not Path(self.e_logs.text().strip()).expanduser().is_dir():
@@ -1466,14 +1469,15 @@ class DetailPanel(QFrame):
         self.current: Link | None = None
         self.open_btn.clicked.connect(lambda: self.current and webbrowser.open(self.current.target))
 
-    def show_link(self, cfg: Config, link: Link | None, stats, period_text: str, has_logs: bool, loading: bool):
+    def show_link(self, cfg: Config, link: Link | None, stats, period_text: str, has_logs: bool, loading: bool,
+                  host: str | None = None):
         self.current = link
         self.empty.setVisible(link is None)
         self.content.setVisible(link is not None)
         if link is None:
             return
         self.slug.setText(link.slug)
-        self.short.setText("\n".join(cfg.short_urls(link.slug)))
+        self.short.setText(cfg.short_url(link.slug, host))
         t = link.target
         self.target.setText(f'<a href="{t}" style="color:{self.theme["accent"]}; text-decoration:none">'
                             f'{breakable(t).replace("&", "&amp;")}</a>')
@@ -1571,6 +1575,16 @@ class MainWindow(QMainWindow):
         self.search.setMaximumWidth(340)
         tools.addWidget(self.search)
         tools.addStretch()
+        # Which domain the short URLs are copied and opened on (sites with aliases).
+        self.host_seg = QFrame(objectName="segments")
+        self.host_seg.setToolTip("The domain short URLs are copied and opened on")
+        self.host_lay = QHBoxLayout(self.host_seg)
+        self.host_lay.setContentsMargins(3, 3, 3, 3)
+        self.host_lay.setSpacing(2)
+        self.host_group = QButtonGroup(self)
+        self.host_group.idClicked.connect(self._host_changed)
+        tools.addWidget(self.host_seg)
+        tools.addSpacing(8)
         self.seg = QFrame(objectName="segments")
         sg = QHBoxLayout(self.seg)
         sg.setContentsMargins(3, 3, 3, 3)
@@ -1656,10 +1670,38 @@ class MainWindow(QMainWindow):
         self._apply_cfg()
 
     def _apply_cfg(self):
+        self._build_host_picker()
         self.title.setText(" + ".join(self.cfg.hosts) or self.cfg.host)
         self.seg.setVisible(bool(self.cfg.logs.dir))
         self.table.setColumnHidden(COL_CLICKS, not self.cfg.logs.dir)
         self.setWindowTitle(f"htlinks – {' + '.join(self.cfg.hosts) or self.cfg.host}")
+
+    def _build_host_picker(self):
+        hosts = self.cfg.hosts
+        if getattr(self, "copy_host", None) not in hosts:
+            self.copy_host = hosts[0] if hosts else None
+        for b in self.host_group.buttons():
+            self.host_group.removeButton(b)
+            self.host_lay.removeWidget(b)
+            b.deleteLater()
+        for i, host in enumerate(hosts):
+            b = button(host, "seg", tip=f"Copy and open short URLs on {host}")
+            # The checked button turns bold; size every button for that, so the
+            # text isn't clipped when it is picked.
+            bold = QFont(b.font())
+            bold.setWeight(QFont.DemiBold)
+            b.setMinimumWidth(QFontMetrics(bold).horizontalAdvance(host) + 24)
+            b.setCheckable(True)
+            b.setChecked(host == self.copy_host)
+            self.host_group.addButton(b, i)
+            self.host_lay.addWidget(b)
+        self.host_seg.setVisible(len(hosts) > 1)
+
+    def _host_changed(self, i: int):
+        hosts = self.cfg.hosts
+        if 0 <= i < len(hosts):
+            self.copy_host = hosts[i]
+            self._show_detail()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1809,7 +1851,7 @@ class MainWindow(QMainWindow):
                 stats = (st, self._series(st))
         text = "all time" if self.period == 0 else "last " + next(t for t, d in PERIODS if d == self.period)
         self.detail.show_link(self.cfg, link, stats, text, bool(self.cfg.logs.dir),
-                              self.report_period != self.period)
+                              self.report_period != self.period, host=self.copy_host)
 
     def _series(self, st):
         end = self.report.end
@@ -1830,9 +1872,10 @@ class MainWindow(QMainWindow):
             return
         m = QMenu(self)
         m.addAction("Copy short URL", self.copy_url)
-        for host in self.cfg.hosts[1:]:
-            m.addAction(f"Copy short URL on {host}", lambda h=host: self.copy_url_on(h))
-        m.addAction("Open short URL", lambda: webbrowser.open(self.cfg.short_url(link.slug)))
+        for host in self.cfg.hosts:
+            if host != self.copy_host:
+                m.addAction(f"Copy short URL on {host}", lambda h=host: self.copy_url_on(h))
+        m.addAction("Open short URL", lambda: webbrowser.open(self.cfg.short_url(link.slug, self.copy_host)))
         m.addAction("Open destination", lambda: webbrowser.open(link.target))
         m.addSeparator()
         m.addAction("Take off the start page" if link.listed else "Show on the start page…", self.toggle_listed)
@@ -1913,7 +1956,7 @@ class MainWindow(QMainWindow):
         if self.search.hasFocus():
             self.search.copy()
             return
-        self.copy_url_on(None)
+        self.copy_url_on(self.copy_host)
 
     def copy_url_on(self, host: str | None):
         link = self._selected()

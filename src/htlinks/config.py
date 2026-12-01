@@ -16,6 +16,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 APP = "htlinks"
+# Other domains a site can answer on besides base_url. Enough for the cases
+# htlinks is meant for, and small enough for a row of buttons in the app.
+MAX_ALIASES = 3
 PASSWORD_ENV = "HTLINKS_FTP_PASSWORD"
 
 
@@ -118,7 +121,8 @@ class Config:
 
     @property
     def base_urls(self) -> list[str]:
-        """base_url first, then each alias; one per host name, all ending in '/'."""
+        """base_url first, then each alias; one per host name, all ending in '/'.
+        At most MAX_ALIASES aliases count; any beyond that are ignored."""
         scheme = urlsplit(self.base_url).scheme or "https"
         out: list[str] = []
         seen: set[str] = set()
@@ -128,7 +132,7 @@ class Config:
             if host and host not in seen:
                 seen.add(host)
                 out.append(url)
-        return out
+        return out[:MAX_ALIASES + 1]
 
     @property
     def hosts(self) -> list[str]:

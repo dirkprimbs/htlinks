@@ -47,6 +47,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(Config.from_dict(cfg.to_dict()).aliases, ["https://302co.de/"])
         self.assertEqual(Config.from_dict({"base_url": "https://x.y/"}).aliases, [])
 
+    def test_at_most_three_aliases_count(self):
+        cfg = Config(base_url="https://a.de/", aliases=["b.de", "c.de", "d.de", "e.de"])
+        self.assertEqual(cfg.hosts, ["a.de", "b.de", "c.de", "d.de"])
+
     def test_helpers(self):
         self.assertEqual(normalize_base_url("302co.de"), "https://302co.de/")
         self.assertEqual(normalize_base_url("ftp://x"), "")
